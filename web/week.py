@@ -47,18 +47,21 @@ def week_label(monday: date, today: date) -> str:
 # --- One day, summarised -------------------------------------------------------------
 
 
-def day_card(d: date, today: date, s: AppSettings, trackers: list[Tracker]) -> dict:
-    """What a day card shows: logged things with an area dot, and what's missing."""
+def day_card(d: date, today: date, s: AppSettings, trackers: list[Tracker], daily: set[str]) -> dict:
+    """What a day card shows: logged things with an area dot, and what's
+    missing from the daily list."""
     items, missing = [], []
     sleep = metrics.value("sleep.duration", d)
     if sleep is None:
-        missing.append("Sleep")
+        if "sleep.duration" in daily:
+            missing.append("Sleep")
     else:
         items.append({"area": "sleep", "label": "Sleep", "value": fmt.minutes(sleep)})
     for t in trackers:
         v = metrics.value(f"tracker:{t.slug}", d)
         if v is None:
-            missing.append(t.name)
+            if f"tracker:{t.slug}" in daily:
+                missing.append(t.name)
         elif t.kind == Tracker.Kind.HABIT:
             items.append({"area": "habit", "label": t.name, "value": "✓" if v >= 1 else "–", "done": v >= 1})
         else:
@@ -68,7 +71,7 @@ def day_card(d: date, today: date, s: AppSettings, trackers: list[Tracker]) -> d
                       "value": fmt.minutes(w.duration_min) if w.duration_min else "✓"})
     if Expense.objects.filter(day=d).exists():
         items.append({"area": "money", "label": "Spent", "value": fmt.money(metrics.value("expenses.total", d))})
-    elif metrics.spending_unlogged(d):
+    elif metrics.spending_unlogged(d) and "expenses.total" in daily:
         missing.append("Spending")
     elif ExpenseCategory.objects.filter(is_active=True).exists():
         items.append({"area": "money", "label": "Spent", "value": fmt.money(0)})
@@ -133,13 +136,14 @@ def week(request, start=None):
     if monday > today:
         return redirect("web:week")
     trackers = list(Tracker.objects.filter(is_active=True))
+    daily = set(metrics.daily_list())
     this = monday_of(today)
     return render(request, "web/week.html", {
         "nav": "week", "monday": monday, "number": monday.isocalendar().week, "label": week_label(monday, today),
         "is_this_week": monday == this,
         "prev": monday - timedelta(days=7), "next": monday + timedelta(days=7) if monday < this else None,
         "tiles": week_tiles(monday, today),
-        "cards": [day_card(monday + timedelta(days=i), today, s, trackers) for i in range(7)],
+        "cards": [day_card(monday + timedelta(days=i), today, s, trackers, daily) for i in range(7)],
     })
 
 
@@ -203,8 +207,10 @@ def day(request, day):
         "nav": "week", "day": d, "today": today, "is_today": d == today, "is_yesterday": d == today - timedelta(days=1),
         "prev": d - timedelta(days=1), "next": d + timedelta(days=1) if d < today else None,
         "week": week_strip(d, today), "week_number": d.isocalendar().week, "monday": monday_of(d),
-        "glance": _glance(d), "missing": [r for r in rows if not r["logged"]],
-        "logged_count": sum(1 for r in rows if r["logged"]), "row_count": len(rows),
+        "glance": _glance(d), "missing": [r for r in rows if r["missing"]],
+        "others": [r for r in rows if not r["logged"] and not r["daily"]],
+        "logged_count": sum(1 for r in rows if r["logged"] and r["daily"]),
+        "row_count": sum(1 for r in rows if r["daily"]),
         "timeline": _timeline(d, s), "day_field": "" if d == today else d.isoformat(),
         "categories": ExpenseCategory.objects.filter(is_active=True), "workout_types": Workout.Type.choices,
         "note": DayNote.objects.filter(day=d).first(), "tags": DayTag.objects.filter(day=d).select_related("tag"),

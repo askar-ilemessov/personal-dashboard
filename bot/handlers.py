@@ -33,9 +33,10 @@ ALIASES = {"drink": "alcohol", "drinks": "alcohol", "bed": "slept", "wake": "wok
 # Commands that open a menu screen when sent without arguments.
 SCREENS = {"start": "home", "menu": "home", "today": "home", "log": "home", "habits": "habits",
            "sleep": "sleep", "spend": "spend", "spent": "spend", "gym": "gym", "workout": "gym",
-           "week": "week", "help": "help", "check": "check", "rate": "rate", "more": "more"}
+           "week": "week", "help": "help", "check": "ci", "rate": "rate", "more": "other", "daily": "daily"}
 COMMANDS = [
-    ("menu", "Dashboard"), ("check", "Fill in what's missing today"), ("habits", "Check off habits"),
+    ("menu", "Dashboard"), ("check", "Log today, one question at a time"), ("daily", "Choose what you log daily"),
+    ("habits", "Check off habits"),
     ("sleep", "Bedtime and wake-up"), ("spend", "Log spending"), ("gym", "Log a workout"),
     ("week", "Last 7 days"), ("review", "This week's review"), ("ask", "Ask about your data"),
     ("undo", "Undo the last entry"), ("help", "What I understand"),
@@ -220,7 +221,7 @@ def build_router() -> Router:
         reply = await _call(replies.preview, message.text)
         await message.reply(reply.text, reply_markup=_markup(reply))
 
-    @router.callback_query(F.data.regexp(r"^(v|l|u|h|q|undo|habit):") | F.data.in_(set(LEGACY)))
+    @router.callback_query(F.data.regexp(r"^(v|l|u|h|t|q|undo|habit):") | F.data.in_(set(LEGACY)))
     async def tap(callback: CallbackQuery):
         data = LEGACY.get(callback.data, callback.data)
         kind, _, rest = data.partition(":")
@@ -232,6 +233,8 @@ def build_router() -> Router:
         elif kind in ("u", "undo"):
             screen, _, op = rest.rpartition(":")
             reply = await _call(screens.undo, screen or "home", int(op))
+        elif kind == "t":
+            reply = await _call(screens.toggle, rest)
         else:
             reply = await _call(screens.toggle_habit, rest)
         await callback.answer(reply.toast or None)

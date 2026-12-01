@@ -71,6 +71,17 @@
   </form>
 </section>
 
+<section class="panel" id="daily">
+  <h2>Daily list</h2>
+  <p class="hint">What you want to log every day. Only these show as missing on Today, the Day and Week pages, in the Telegram check-in and in the evening reminder. Anything else can still be logged whenever you like.</p>
+  <div class="daily-list">
+    {% for item in daily_items %}
+    <button type="button" class="chip{% if item.on %} on{% endif %}" aria-pressed="{{ item.on|yesno:'true,false' }}"
+            hx-post="{% url 'web:daily_toggle' %}" hx-vals='{"key": "{{ item.key }}"}' hx-swap="none">{% if item.on %}✓ {% endif %}{{ item.name }}</button>
+    {% endfor %}
+  </div>
+</section>
+
 <section class="panel">
   <h2>Trackers</h2>
   <table class="table">

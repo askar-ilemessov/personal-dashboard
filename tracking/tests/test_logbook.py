@@ -56,8 +56,9 @@ def test_explicit_zero_is_not_the_same_as_unlogged():
     log(TrackerLog(tracker="alcohol", value=0))
     assert metrics.value("tracker:alcohol", D) == 0
     assert metrics.value("tracker:junk", D) is None
-    assert "tracker:alcohol" not in metrics.unlogged(D)
-    assert "tracker:junk" in metrics.unlogged(D)
+    keys = ["tracker:alcohol", "tracker:junk"]
+    assert "tracker:alcohol" not in metrics.unlogged(D, keys)
+    assert "tracker:junk" in metrics.unlogged(D, keys)
 
 
 def test_set_replaces_the_days_counter_entries():

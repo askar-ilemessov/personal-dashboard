@@ -48,6 +48,10 @@ class AppSettings(OwnedModel):
     weekly_review_enabled = models.BooleanField(default=True, help_text="Send the weekly review on Telegram")
     weekly_review_time = models.TimeField(default=time(18, 0), help_text="Sunday, local time")
     last_reminder_day = models.DateField(null=True, blank=True, editable=False)
+    # The daily list: what check-in, the missing dots and the reminder ask
+    # about. Trackers carry their own flag (Tracker.daily).
+    daily_sleep = models.BooleanField(default=True, help_text="Sleep is on the daily list")
+    daily_spending = models.BooleanField(default=True, help_text="Spending is on the daily list")
     # Connections (web/feeds.py). The calendar link is a private URL: anyone
     # with it can read the calendar, so it is never shown back in full.
     weather_place = models.CharField(max_length=120, blank=True)
@@ -134,6 +138,9 @@ class Tracker(OwnedModel):
     sort_order = models.PositiveIntegerField(default=0)
     weekly_target = models.PositiveSmallIntegerField(
         null=True, blank=True, help_text="Habits: days a week to aim for (7 = every day). Blank means every day."
+    )
+    daily = models.BooleanField(
+        default=True, help_text="On the daily list: asked about in check-in and shown as missing when not logged"
     )
 
     class Meta:

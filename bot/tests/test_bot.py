@@ -151,7 +151,7 @@ async def test_linking_with_a_code_from_settings(chat, owner):
     raw = await code()
     calls = await chat.say(f"/start {raw}", user=STRANGER)
     assert calls[0].text.startswith("✅ Connected to <b>me</b>")
-    assert calls[1].text.startswith("<b>") and "<b>Goals</b>" in calls[1].text  # the menu follows
+    assert calls[1].text.startswith("<b>") and "logged" in calls[1].text  # the menu follows
     link = await sync_to_async(TelegramLink.for_telegram)(STRANGER)
     assert link.user == owner and link.name == "U (@u)"
     # The account has one Telegram user: the earlier one is replaced.
@@ -215,7 +215,7 @@ def as_message(edit, like: Message) -> Message:
 async def test_the_menu_opens_at_the_bottom_and_replaces_the_old_one(chat):
     calls = await chat.say("/menu")
     [panel] = sends(calls)
-    assert "<b>Goals</b>" in panel.text and "☕ Coffee —" in panel.text
+    assert "0 of 8 logged" in panel.text and "Still to log: Sleep" in panel.text and "Coffee" in panel.text
     assert deletes(calls) == [chat.n]  # the typed /menu is tidied away
     first = chat.session.sent[-1].message_id
     calls = await chat.say("/habits")
@@ -245,7 +245,10 @@ async def test_screens_navigate_in_place(chat):
     panel = await menu(chat)
     for screen, heading in [("habits", "<b>Habits today"), ("sleep", "<b>Sleep</b>"), ("spend", "<b>Spending</b>"),
                             ("gym", "<b>Workouts</b>"), ("gym.legs", "<b>🦵 Legs</b>"), ("rate", "<b>How are you"),
-                            ("check", "<b>Check-in · 11 left</b>"), ("more", "<b>More</b>"),
+                            ("ci", "<b>Today</b> · ▱▱▱▱▱▱▱▱▱▱ 0 of 8"), ("ci.y", "<b>Yesterday · "),
+                            ("check", "<b>Today</b>"), ("other", "<b>Log something else"),
+                            ("more", "<b>Log something else"), ("item.coffee", "<b>Today</b>"),
+                            ("daily", "<b>My daily list</b> · 8 things"),
                             ("week", "<b>Last 7 days</b>"), ("help", "<b>How this works</b>"), ("home", "<b>")]:
         calls = await chat.press(f"v:{screen}", on=panel)
         [edit] = edits(calls)
@@ -364,13 +367,19 @@ async def test_a_wrong_answer_asks_again(chat):
     assert await value("exercise.minutes", await sync_to_async(days.today)()) == 50
 
 
-async def test_check_in_fills_in_what_is_missing(chat):
+async def test_check_in_asks_one_thing_at_a_time(chat):
     panel = await menu(chat, "/check")
-    assert "l:check:mood 3" in buttons(panel) and "l:check:read no" in buttons(panel)
-    calls = await chat.press("l:check:coffee 0", on=panel)
+    assert "How did you sleep last night?" in panel.text  # the daily list starts with sleep
+    assert buttons(panel) == ["p:sleep@ci.t0", "v:ci.t1", "v:home"]  # no usual times yet
+    calls = await chat.press("v:ci.t1", on=panel)  # Skip
     edit = edits(calls)[0]
-    assert edit.text.startswith("✓ Coffee = 0") and "<b>Check-in · 10 left</b>" in edit.text
-    assert "l:check:coffee 0" not in buttons(edit)
+    assert "Read 20 min?" in edit.text and buttons(edit)[:2] == ["l:ci.t1:read", "l:ci.t1:read no"]
+    calls = await chat.press("l:ci.t1:read", on=as_message(edit, panel))
+    edit = edits(calls)[0]
+    assert edit.text.startswith("✓ Read 20 min: done") and "1 of 8" in edit.text and "Meditate?" in edit.text
+    assert buttons(edit)[0].startswith("u:ci.t1:")  # Undo comes back to this card
+    today = await sync_to_async(days.today)()
+    assert await value("tracker:read", today) == 1
 
 
 async def test_undo_command(chat):
@@ -398,16 +407,16 @@ def buttons_labels(message_or_call):
     return [b.text for row in message_or_call.reply_markup.inline_keyboard for b in row]
 
 
-async def test_home_shows_today_and_goals(chat):
+async def test_home_shows_today_and_the_daily_list(chat):
     await chat.say("/coffee 3")
     await chat.say("/drink 0")
     await chat.say("/mood 4")
     await chat.say("/read")
     home = sends(await chat.say("/today"))[0].text
-    assert "☕ Coffee <b>3</b>" in home and "🍷 Alcohol <b>0</b>" in home and "🙂 Mood <b>4</b>" in home
-    assert "✅ Habits <b>1 of 4</b>" in home
-    assert "⚠️ At most 2 coffees · 3 of 2" in home
+    assert "☕ Coffee <b>3</b>" in home and "Also: 🍷 Alcohol 0" in home and "🙂 Mood <b>4</b>" in home
+    assert "📖 Read 20 min <b>done</b>" in home and "Still to log: Sleep, Meditate" in home
     week = sends(await chat.say("/week"))[0].text
+    assert "⚠️ At most 2 coffees · 3 of 2" in week  # goals moved to the week
     assert "Coffee <b>3</b> avg" in week and "Junk food —" in week and "Read 20 min <b>1 of 1</b> days" in week
     assert "▲" not in week.split("<i>")[0]  # no earlier data to compare with
 
@@ -501,7 +510,7 @@ def test_evening_reminder(db):
 
     reply = jobs.evening_reminder(local(2026, 11, 14, 21, 0))
     assert reply.text.startswith("🌙 <b>Evening check-in</b>") and "Coffee" in reply.text and "Sleep" in reply.text
-    assert reply.buttons == [[("📝 Fill in now", "v:check")]]
+    assert reply.buttons == [[("▶️ Log them now", "v:ci")]]
     assert jobs.evening_reminder(local(2026, 11, 14, 23, 0)) is None  # once per day
     # After midnight it is still the same logical day; the next one starts at 04:00.
     assert jobs.evening_reminder(local(2026, 11, 15, 1, 0)) is None
@@ -517,7 +526,8 @@ def test_reminder_lists_only_what_is_missing_and_can_be_off(db):
     now = local(2026, 11, 14, 21, 5)
     logbook.apply([TrackerLog(tracker="coffee", value=0), TrackerLog(tracker="mood", value=4)], source="web", now=now)
     text = jobs.evening_reminder(now).text
-    assert "Coffee" not in text and "Mood" not in text and "Alcohol" in text  # a logged zero counts as logged
+    assert "Coffee" not in text and "Mood" not in text and "Vitamins" in text  # a logged zero counts as logged
+    assert "Alcohol" not in text  # not on the daily list
 
     s = AppSettings.load()
     s.reminder_enabled, s.last_reminder_day = False, None

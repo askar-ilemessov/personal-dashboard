@@ -27,8 +27,15 @@
   <div class="home-main">
     <section class="loglist" id="fill" aria-labelledby="fill-title">
       <header><h2 id="fill-title">Fill in</h2><span class="count-pill{% if not missing %} quiet{% endif %}">{{ logged_count }} of {{ row_count }} logged</span></header>
-      {% for r in missing %}{% include "web/partials/logrow.html" %}{% empty %}<p class="hint">Everything is logged for this day.</p>{% endfor %}
+      {% for r in missing %}{% include "web/partials/logrow.html" %}{% empty %}<p class="hint">Everything on your daily list is logged for this day.</p>{% endfor %}
     </section>
+
+    {% if others %}
+    <details class="loglist more-box">
+      <summary><h2>Not on your daily list</h2></summary>
+      {% for r in others %}{% include "web/partials/logrow.html" %}{% endfor %}
+    </details>
+    {% endif %}
 
     <section class="loglist" aria-labelledby="add-title">
       <header><h2 id="add-title">Add</h2></header>

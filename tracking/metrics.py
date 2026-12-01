@@ -109,19 +109,33 @@ def value(metric: str, day: date) -> Decimal | None:
     return series(metric, day, day)[day]
 
 
-def unlogged(day: date) -> list[str]:
-    """Metric keys with nothing logged for `day`: active trackers, sleep, and
-    spending (no expense and no "nothing spent")."""
+def daily_list() -> list[str]:
+    """Metric keys on the daily list, in the order check-in asks: sleep,
+    trackers, spending. Only these count as missing when not logged."""
+    s = AppSettings.load()
+    keys = ["sleep.duration"] if s.daily_sleep else []
+    keys += [f"tracker:{slug}" for slug in
+             Tracker.objects.filter(is_active=True, daily=True).values_list("slug", flat=True)]
+    if s.daily_spending and ExpenseCategory.objects.filter(is_active=True).exists():
+        keys.append("expenses.total")
+    return keys
+
+
+def unlogged(day: date, keys: list[str] | None = None) -> list[str]:
+    """The daily-list keys (or `keys`) with nothing logged for `day`. Spending
+    counts as logged once the day has an expense or a "nothing spent"."""
+    keys = daily_list() if keys is None else keys
     logged = set(Entry.objects.filter(day=day).values_list("tracker__slug", flat=True))
-    missing = [
-        f"tracker:{slug}"
-        for slug in Tracker.objects.filter(is_active=True).values_list("slug", flat=True)
-        if slug not in logged
-    ]
-    if not SleepSession.objects.filter(day=day, wake_time__isnull=False).exists():
-        missing.append("sleep.duration")
-    if spending_unlogged(day):
-        missing.append("expenses.total")
+    missing = []
+    for key in keys:
+        if key == "sleep.duration":
+            gap = not SleepSession.objects.filter(day=day, wake_time__isnull=False).exists()
+        elif key == "expenses.total":
+            gap = spending_unlogged(day)
+        else:
+            gap = key.removeprefix("tracker:") not in logged
+        if gap:
+            missing.append(key)
     return missing
 
 
@@ -134,18 +148,14 @@ def spending_unlogged(day: date) -> bool:
 
 
 def loggable() -> list[str]:
-    """What `unlogged` checks: every active tracker, sleep, and spending."""
-    keys = [f"tracker:{slug}" for slug in Tracker.objects.filter(is_active=True).values_list("slug", flat=True)]
-    keys.append("sleep.duration")
-    if ExpenseCategory.objects.filter(is_active=True).exists():
-        keys.append("expenses.total")
-    return keys
+    """What `unlogged` checks: the daily list."""
+    return daily_list()
 
 
 def logged_share(day: date) -> float:
     """How much of `day` is logged, 0–1, for the week strip."""
-    total = len(loggable())
-    return 1 - len(unlogged(day)) / total if total else 0.0
+    keys = daily_list()
+    return 1 - len(unlogged(day, keys)) / len(keys) if keys else 0.0
 
 
 def habit_streaks(tracker: Tracker, today: date) -> tuple[int, int]:

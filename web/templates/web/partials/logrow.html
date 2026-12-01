@@ -1,5 +1,5 @@
 {# One row of a log list (Momentum LogList). `r` comes from web.home.log_rows. #}
-<div class="logrow{% if not r.logged %} missing{% endif %}">
+<div class="logrow{% if r.missing %} missing{% endif %}">
   <a class="logrow-name" href="{{ r.url }}">{{ r.name }}</a>
   <form class="logrow-ctl" hx-post="{% url 'web:log' %}" hx-swap="none">
     <input type="hidden" name="day" value="{{ r.day }}">
