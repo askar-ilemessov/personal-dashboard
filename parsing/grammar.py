@@ -10,6 +10,7 @@ command palette, bot commands and (phase 4) as the fast path before the LLM.
     slept 22:00-1:00, 1:30-6:40 (a night with a break: each stretch is a sleep session)
     mood 4, energy 3            read                    skip meditate
     #sick #travel               note: long day          yesterday coffee 3
+    nothing spent
 """
 
 import re
@@ -23,6 +24,7 @@ from tracking.logbook import (
     DayNoteLog,
     DayTagLog,
     ExpenseLog,
+    NoSpendLog,
     SleepLog,
     TrackerLog,
     WorkoutLog,
@@ -100,6 +102,7 @@ _EXPENSE_WORDS = {"spent", "spend", "paid", "expense", "bought"}
 _WAKE_WORDS = {"woke", "wake", "awake"}
 _BED_WORDS = {"slept", "sleep", "bed", "bedtime", "asleep"}
 _ZERO_WORDS = {"no", "skip", "skipped", "zero", "none"}
+_NO_SPEND = {"nothing spent", "spent nothing", "no spend", "no spending", "no-spend day", "no spend day"}
 _DONE_WORDS = {"done", "yes", "did", "✓"}
 _FILLER = {"on", "for", "at", "in", "of"}
 
@@ -181,6 +184,8 @@ class _Parser:
 
     def _clause(self, t: list[str]) -> list:
         head = t[0].lower().rstrip(":")
+        if " ".join(t).lower() in _NO_SPEND:
+            return [NoSpendLog(**self._when())]
         if all(x.startswith("#") and len(x) > 1 for x in t):
             return [DayTagLog(tags=[x[1:] for x in t], **self._when())]
         if head in ("tag", "tags") and len(t) > 1:

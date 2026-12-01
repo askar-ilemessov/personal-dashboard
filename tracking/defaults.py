@@ -20,6 +20,10 @@ TRACKERS = [
     ("energy", "Energy", "scale", "", 1, 5, []),
 ]
 
+# Logged when they happen rather than asked about every day: new accounts
+# start with these off their daily list (Settings → Daily list).
+NOT_DAILY = {"alcohol", "junk", "screen", "stretch"}
+
 CATEGORIES = [
     # slug, name, aliases, monthly budget
     ("food", "Groceries", ["groceries", "grocery"], 500),
@@ -89,7 +93,8 @@ def install():
         Tracker.objects.get_or_create(
             slug=slug,
             defaults=dict(
-                name=name, kind=kind, unit=unit, min_value=lo, max_value=hi, aliases=aliases, sort_order=i
+                name=name, kind=kind, unit=unit, min_value=lo, max_value=hi, aliases=aliases, sort_order=i,
+                daily=slug not in NOT_DAILY,
             ),
         )
     for i, (slug, name, aliases, budget) in enumerate(CATEGORIES):

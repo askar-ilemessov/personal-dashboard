@@ -134,8 +134,8 @@ def ask(question: str) -> Reply:
 
 
 def reminder(day) -> Reply | None:
-    """Evening nudge listing what is still unlogged. Its button turns the
-    message into the check-in screen."""
+    """Evening nudge listing what on the daily list is still unlogged. Its
+    button turns the message into the check-in, one question at a time."""
     names = []
     for key in metrics.unlogged(day):
         try:
@@ -145,4 +145,4 @@ def reminder(day) -> Reply | None:
     if not names:
         return None
     return Reply("🌙 <b>Evening check-in</b>\nStill to log today: " + escape(", ".join(names)),
-                 [[("📝 Fill in now", "v:check")]])
+                 [[("▶️ Log them now", "v:ci")]])

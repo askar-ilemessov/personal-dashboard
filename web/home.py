@@ -27,7 +27,7 @@ def today(request):
     s = AppSettings.load()
     day = days.today(s)
     yesterday = day - timedelta(days=1)
-    left = [r for r in log_rows(yesterday, day, s) if not r["logged"]]
+    left = [r for r in log_rows(yesterday, day, s) if r["missing"]]
     goals = [g for g in (metrics.goal_progress(g, day) for g in Goal.objects.filter(is_active=True)) if g]
     return render(request, "web/today.html", {
         "nav": "today", "day": day, "yesterday": yesterday,
@@ -124,11 +124,12 @@ def log_rows(d: date, today: date, s: AppSettings) -> list[dict]:
     """One row per active tracker plus sleep, for day `d`, with what its
     control needs. `logged` is False for anything not logged that day."""
     day_param = "" if d == today else d.isoformat()
+    daily = set(metrics.daily_list())
     rows = [_sleep_row(d, today, s, day_param)]
     for t in Tracker.objects.filter(is_active=True):
         m = metrics.for_tracker(t)
         v = metrics.value(m.key, d)
-        row = {"kind": t.kind, "name": t.name, "slug": t.slug, "value": v, "logged": v is not None,
+        row = {"kind": t.kind, "name": t.name, "slug": t.slug, "key": m.key, "value": v, "logged": v is not None,
                "display": fmt.value(m.fmt, v) if v is not None else "", "day": day_param,
                "url": reverse("web:tracker", args=[t.slug])}
         if t.kind == Tracker.Kind.COUNTER:
@@ -139,6 +140,9 @@ def log_rows(d: date, today: date, s: AppSettings) -> list[dict]:
         rows.append(row)
     if ExpenseCategory.objects.filter(is_active=True).exists():
         rows.append(_spend_row(d, day_param))
+    for row in rows:  # only what is on the daily list counts as missing
+        row["daily"] = row["key"] in daily
+        row["missing"] = row["daily"] and not row["logged"]
     return rows
 
 
@@ -147,7 +151,8 @@ def _spend_row(d: date, day_param: str) -> dict:
     expense or a "nothing spent" (so forgotten days get asked about)."""
     unlogged = metrics.spending_unlogged(d)
     total = metrics.value("expenses.total", d) or 0
-    return {"kind": "spend", "name": "Spending", "slug": "spend", "day": day_param, "logged": not unlogged,
+    return {"kind": "spend", "name": "Spending", "slug": "spend", "key": "expenses.total", "day": day_param,
+            "logged": not unlogged,
             "display": fmt.money(total) if total else "Nothing spent", "value": total,
             "url": reverse("web:expenses"), "add_url": reverse("web:expenses") + "#spend-add-title"}
 
@@ -155,7 +160,8 @@ def _spend_row(d: date, day_param: str) -> dict:
 def _sleep_row(d: date, today: date, s: AppSettings, day_param: str) -> dict:
     stretches = metrics.night(d)
     total = metrics.value("sleep.duration", d)
-    row = {"kind": "sleep", "name": "Sleep", "slug": "sleep", "day": day_param, "url": reverse("web:sleep"),
+    row = {"kind": "sleep", "name": "Sleep", "slug": "sleep", "key": "sleep.duration", "day": day_param,
+           "url": reverse("web:sleep"),
            "logged": bool(stretches), "value": total, "in_bed": "", "today": d == today}
     if stretches:
         row["display"] = fmt.minutes(total) if total is not None else "Woke up"

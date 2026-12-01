@@ -251,3 +251,12 @@ def test_each_stretch_needs_both_times():
     r = parse("slept 22-1, 1:30", now=NOW)
     assert not r.ok and "both times" in r.errors[0]
     assert not parse("1:30-6:40", now=NOW).ok  # a bare range only continues a sleep
+
+
+def test_nothing_spent():
+    from tracking.logbook import NoSpendLog
+
+    for text in ("nothing spent", "spent nothing", "no spend"):
+        assert parse(text).intents == [NoSpendLog()]
+    [intent] = parse("yesterday nothing spent").intents
+    assert isinstance(intent, NoSpendLog) and intent.day is not None

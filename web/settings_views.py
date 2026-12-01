@@ -16,7 +16,7 @@ from django.utils.text import slugify
 from django.views.decorators.http import require_POST
 
 from parsing.grammar import parse_duration
-from tracking import days, fmt, metrics
+from tracking import daily, days, fmt, metrics
 from tracking.models import (
     ApiToken,
     AppSettings,
@@ -84,7 +84,7 @@ def page(request):
         "currencies": CURRENCIES, "currency_locked": currency_locked(), "ranges": RANGES,
         "goals": goals, "goal_metrics": _goal_metrics(),
         "budget_rows": [{"category": c, "amount": current.get(c.pk)} for c in ExpenseCategory.objects.filter(is_active=True)],
-        "trackers": Tracker.objects.all(), "kinds": Tracker.Kind.choices,
+        "trackers": Tracker.objects.all(), "kinds": Tracker.Kind.choices, "daily_items": daily.items(),
         "tokens": ApiToken.objects.filter(is_active=True).order_by("-created_at"),
         **telegram_context(),
         "api_url": request.build_absolute_uri(reverse("api:log")),
@@ -256,6 +256,17 @@ def tracker_toggle(request, pk):
     tracker.save(update_fields=["is_active"])
     return _saved(f"{tracker.name} is active again." if tracker.is_active
                   else f"{tracker.name} is hidden. Its history is kept.")
+
+
+@require_POST
+def daily_toggle(request):
+    """Put something on the daily list or take it off (the bot has the same switch)."""
+    try:
+        name, on = daily.toggle(request.POST.get("key", ""))
+    except daily.UnknownItem as e:
+        return _error(e)
+    return _saved(f"{name} is on your daily list." if on
+                  else f"{name} is off your daily list. You can still log it; it just won't show as missing.")
 
 
 @require_POST

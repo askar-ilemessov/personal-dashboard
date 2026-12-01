@@ -5,9 +5,12 @@ Undo button. Nothing here sends anything: bot/handlers.py delivers it.
 
 Callback data (Telegram allows 64 bytes):
     v:<screen>            show a screen; "gym.legs" is screen "gym" with argument "legs"
+                          Check-in is "ci.<t|y><skipped>[s]": today or yesterday, how many
+                          items were skipped, and "s" to stay on spending after a purchase.
     l:<screen>:<text>     log <text> with the shared grammar, then show <screen>
     u:<screen>:<op id>    undo an operation, then show <screen>
     h:<slug>              toggle a habit, then show the habits screen
+    t:<key>               My daily list: "t:tracker:coffee" puts it on or off, "t:rem.21" sets the reminder
     p:<question>          ask for typed input (see QUESTIONS), e.g. p:spend.groceries
 """
 
@@ -21,6 +24,9 @@ from django.db.models import Sum
 from parsing.describe import describe
 from parsing.grammar import parse, parse_duration
 from tracking import days, fmt, logbook, metrics
+from tracking.daily import UnknownItem
+from tracking.daily import items as daily_items
+from tracking.daily import toggle as toggle_daily
 from tracking.logbook import LogError, TrackerLog
 from tracking.models import (
     AppSettings,
@@ -121,44 +127,308 @@ def summary(intent, settings) -> str:
 # --- Screens ----------------------------------------------------------------
 
 
+def _bar(done: int, total: int, width: int = 10) -> str:
+    filled = round(done / total * width) if total else width
+    return "▰" * filled + "▱" * (width - filled)
+
+
+def _item_icon(key: str, trackers: dict) -> str:
+    if key == "sleep.duration":
+        return "😴"
+    if key == "expenses.total":
+        return "💸"
+    t = trackers.get(key.removeprefix("tracker:"))
+    return icon(t) if t else "•"
+
+
+def _shown(key: str, day) -> str | None:
+    """A logged value for `key` on `day`, formatted; None when not logged."""
+    if key == "expenses.total":
+        if metrics.spending_unlogged(day):
+            return None
+        total = metrics.value(key, day)
+        return fmt.money(total) if total else "nothing spent"
+    v = metrics.value(key, day)
+    if v is None:
+        return None
+    m = metrics.get(key)
+    if m.kind == "habit":
+        return "done" if v >= 1 else "not done"
+    return fmt.value(m.fmt, v)
+
+
+def _names(keys, trackers) -> list[str]:
+    out = []
+    for key in keys:
+        if key == "sleep.duration":
+            out.append("Sleep")
+        elif key == "expenses.total":
+            out.append("Spending")
+        elif t := trackers.get(key.removeprefix("tracker:")):
+            out.append(t.name)
+    return out
+
+
+def _all_trackers() -> dict:
+    return {t.slug: t for t in _trackers()}
+
+
 def home(arg=""):
     day = _today()
-    lines = [f"<b>{day:%A}, {day:%B} {day.day}</b>", ""]
-    lines.append(f"😴 Sleep {_value('sleep.duration', 'minutes', day)}")
-    for kind in ("counter", "duration", "scale"):
-        parts = [f"{icon(t)} {escape(t.name)} {_value(f'tracker:{t.slug}', metrics.for_tracker(t).fmt, day)}"
-                 for t in _trackers(kind)]
-        if parts:
-            lines.append(" · ".join(parts))
-    activity = [f"🏋️ Exercise {_value('exercise.minutes', 'minutes', day)}"]
-    if _spending_on():
-        activity.append(f"💸 Spent {_value('expenses.total', 'money', day)}")
-    lines.append(" · ".join(activity))
-    done, total = _habit_count(day)
-    if total:
-        lines.append(f"✅ Habits <b>{done} of {total}</b>")
+    trackers = _all_trackers()
+    keys = metrics.daily_list()
+    missing = metrics.unlogged(day, keys)
+    done = len(keys) - len(missing)
+    lines = [f"<b>{day:%A}, {day:%B} {day.day}</b>"]
+    if keys:
+        lines.append(f"{_bar(done, len(keys))} {done} of {len(keys)} logged")
+    lines.append("")
+    for key in keys:
+        if key not in missing:
+            lines.append(f"{_item_icon(key, trackers)} {escape(_names([key], trackers)[0])} <b>{escape(_shown(key, day) or '')}</b>")
+    also = [f"{icon(t)} {escape(t.name)} {escape(v)}" for t in trackers.values()
+            if f"tracker:{t.slug}" not in keys and (v := _shown(f"tracker:{t.slug}", day))]
+    minutes = metrics.value("exercise.minutes", day)
+    if minutes:
+        also.append(f"🏋️ Exercise {fmt.minutes(minutes)}")
+    if also:
+        lines.append("<i>Also: " + " · ".join(also) + "</i>")
+    if lines[-1]:
+        lines.append("")
+    if not keys:
+        lines.append("Your daily list is empty. Pick what you want to log every day under <b>My daily list</b>.")
+    elif missing:
+        lines.append(f"<i>Still to log: {escape(', '.join(_names(missing, trackers)))}</i>")
+    else:
+        lines.append("🎉 Everything on your daily list is logged.")
 
-    goals = [g for g in (metrics.goal_progress(g, day) for g in Goal.objects.filter(is_active=True)) if g]
-    if goals:
-        lines += ["", "<b>Goals</b>"]
-        for g in goals:
-            m, goal, value = g["metric"], g["goal"], g["value"]
-            pending = goal.comparator == Goal.Comparator.AT_LEAST and goal.period != "day"
-            mark = "▫️" if value is None else "✅" if g["met"] else "⏳" if pending else "⚠️"
-            shown = "not logged" if value is None else f"{fmt.value(m.fmt, value)} of {fmt.value(m.fmt, goal.target)}"
-            lines.append(f"{mark} {escape(goal.name)} · {shown}")
-
-    missing = len(metrics.unlogged(day))
-    rows = _rows([_button(f"{icon(t)} {t.name} +1", "l", "home", t.slug) for t in _trackers("counter")], 3)
-    scales = _trackers("scale")
-    if scales:
-        label = " & ".join(t.name for t in scales[:2]) + ("…" if len(scales) > 2 else "")
-        rows.append([(f"{icon(scales[0])} {label}", "v:rate")])
-    rows.append([(f"✅ Habits {done}/{total}" if total else "✅ Habits", "v:habits"), ("😴 Sleep", "v:sleep")])
-    rows.append([("💸 Spend", "v:spend"), ("🏋️ Workout", "v:gym")] if _spending_on() else [("🏋️ Workout", "v:gym")])
-    rows.append([(f"📝 Fill in {missing} left" if missing else "📝 All logged", "v:check"), ("➕ More", "v:more")])
+    rows = []
+    if keys:
+        rows.append([(f"▶️ Log today · {len(missing)} left", "v:ci") if missing else ("✅ Today is logged", "v:ci")])
+    yesterday = metrics.unlogged(day - timedelta(days=1), keys)
+    if yesterday:
+        rows.append([(f"↩️ Finish yesterday · {len(yesterday)} left", "v:ci.y")])
+    counters = [trackers[k.removeprefix("tracker:")] for k in keys
+                if k.startswith("tracker:") and trackers.get(k.removeprefix("tracker:"))
+                and trackers[k.removeprefix("tracker:")].kind == "counter"]
+    rows += _rows([_button(f"{icon(t)} {t.name} +1", "l", "home", t.slug) for t in counters], 3)
+    rows.append([("➕ Log something else", "v:other"), ("⚙️ My daily list", "v:daily")])
     rows.append([("📈 Week", "v:week"), ("💬 Ask", "p:ask"), ("❔ Help", "v:help")])
     return "\n".join(lines), rows
+
+
+# --- Check-in: one question at a time ---------------------------------------------------
+
+
+def _checkin_arg(arg: str) -> tuple[bool, int, bool]:
+    """"y2s" -> (yesterday, skipped 2, stay on spending)."""
+    yesterday = arg.startswith("y")
+    rest = arg.lstrip("ty")
+    stay = rest.endswith("s")
+    digits = rest.rstrip("s")
+    return yesterday, int(digits) if digits.isdigit() else 0, stay
+
+
+def _usual_sleep() -> tuple[str, str] | None:
+    """Typical first bedtime and last wake-up over the last three weeks (the
+    median, to 5 minutes), once at least three nights are logged."""
+    s = AppSettings.load()
+    today = days.today(s)
+    bed, wake = {}, {}
+    for x in SleepSession.objects.filter(day__gte=today - timedelta(days=21), wake_time__isnull=False,
+                                         bedtime__isnull=False):
+        if x.day not in bed or x.bedtime < bed[x.day]:
+            bed[x.day] = x.bedtime
+        if x.day not in wake or x.wake_time > wake[x.day]:
+            wake[x.day] = x.wake_time
+    if len(bed) < 3:
+        return None
+
+    def median(moments, anchor):
+        offsets = sorted(((m.astimezone(s.tz).hour - anchor) % 24) * 60 + m.astimezone(s.tz).minute for m in moments)
+        mid = offsets[len(offsets) // 2]
+        total = (round(mid / 5) * 5 + anchor * 60) % (24 * 60)
+        return f"{total // 60}:{total % 60:02d}"
+
+    return median(bed.values(), 12), median(wake.values(), 0)
+
+
+def _presets() -> list[tuple[str, str]]:
+    """Frequent recent purchases (recurring bills left out): (label, grammar)."""
+    from collections import Counter
+
+    day = _today()
+    recent = (Expense.objects.filter(day__gte=day - timedelta(days=60), recurring__isnull=True)
+              .select_related("category").order_by("-occurred_at")[:200])
+    counts = Counter((e.category.slug, e.category.name, e.amount, e.currency) for e in recent)
+    settings = AppSettings.load()
+    out = []
+    for (slug, name, amount, currency), _ in counts.most_common(3):
+        cur = "" if currency == settings.default_currency else f" {currency}"
+        out.append((f"{name} {fmt.money(amount, currency)}", f"spent {amount.normalize():f}{cur} {slug}"))
+    return out
+
+
+def card(key: str, day, back: str) -> tuple[str, list]:
+    """The question for one item and its one-tap answers. Answers log with
+    the grammar and then show `back`."""
+    yesterday = day != _today()
+    when = "yesterday " if yesterday else ""
+    tag = f"@{back}"
+    rows = []
+    if key == "sleep.duration":
+        text = f"😴 <b>How did you sleep{' the night before' if yesterday else ' last night'}?</b>"
+        usual = _usual_sleep()
+        if usual:
+            bed, wake = usual
+            rows.append([b for b in [_button(f"🌙 {bed} → {wake} · your usual", "l", back, f"{when}slept {bed}-{wake}")] if b])
+        rows.append([b for b in [_button("✏️ Other times…", "p", f"sleep{tag}")] if b])
+        return text, rows
+    if key == "expenses.total":
+        return _spend_card(day, back, stay=False)
+    tracker = Tracker.objects.get(slug=key.removeprefix("tracker:"))
+    name = escape(tracker.name)
+    current = _shown(key, day)
+    now = f"\n<i>So far: {escape(current)}</i>" if current else ""
+    slug = tracker.slug
+    if tracker.kind == "scale":
+        lo, hi = int(tracker.min_value or 1), int(tracker.max_value or 5)
+        text = f"{icon(tracker)} <b>{name}{': how are you feeling?' if slug == 'mood' else '?'}</b>\n<i>{lo} low · {hi} high</i>"
+        rows += _rows([_button(str(n), "l", back, f"{when}{slug} {n}") for n in range(lo, hi + 1)], 6)
+    elif tracker.kind == "counter":
+        text = f"{icon(tracker)} <b>{name} {'that day' if yesterday else 'today'}?</b>"
+        rows += _rows([_button("None", "l", back, f"{when}{slug} 0"),
+                       *(_button(str(n), "l", back, f"{when}{slug} ={n}") for n in (1, 2, 3, 4))], 5)
+    elif tracker.kind == "habit":
+        text = f"{icon(tracker)} <b>{name}?</b>"
+        rows.append([b for b in [_button("✓ Did it", "l", back, f"{when}{slug}"),
+                                 _button("✗ Didn't", "l", back, f"{when}{slug} no")] if b])
+    else:
+        text = f"{icon(tracker)} <b>{name}?</b>"
+        rows += _rows([_button(label, "l", back, f"{when}{slug} {length}")
+                       for label, length in (("30m", "30m"), ("1h", "1h"), ("2h", "2h"), ("3h", "3h"))], 4)
+        rows.append([b for b in [_button("✏️ Other…", "p", f"track.{slug}{tag}")] if b])
+    return text + now, rows
+
+
+def _spend_card(day, back: str, stay: bool) -> tuple[str, list]:
+    when = "yesterday " if day != _today() else ""
+    total = metrics.value("expenses.total", day)
+    after = back if back.endswith("s") or not back.startswith("ci.") else back + "s"
+    rows = []
+    if stay and total:
+        text = f"💸 <b>Spent {fmt.money(total)} so far.</b> Anything else?"
+    else:
+        text = "💸 <b>Did you spend anything?</b>\n<i>Your usual purchases are one tap.</i>"
+        rows.append([b for b in [_button("🙅 Nothing spent", "l", back.rstrip("s"), f"{when}nothing spent")] if b])
+    rows += [[b] for b in (_button(label, "l", after, f"{when}{text_}") for label, text_ in _presets()) if b]
+    rows.append([b for b in [_button("✏️ Other amount…", "p", f"spendany@{after}")] if b])
+    if stay and total:
+        rows.append([("That's all ›", f"v:{back.rstrip('s')}")])
+    return text, rows
+
+
+def checkin(arg=""):
+    yesterday, skipped, stay = _checkin_arg(arg)
+    day = _today() - timedelta(days=1) if yesterday else _today()
+    prefix = "y" if yesterday else "t"
+    trackers = _all_trackers()
+    keys = metrics.daily_list()
+    missing = metrics.unlogged(day, keys)
+    done = len(keys) - len(missing)
+    title = f"Yesterday · {day:%a} {day:%b} {day.day}" if yesterday else "Today"
+    head = f"<b>{title}</b> · {_bar(done, len(keys))} {done} of {len(keys)}\n\n"
+    if stay:
+        text, rows = _spend_card(day, f"ci.{prefix}{skipped}", stay=True)
+    elif skipped < len(missing):
+        text, rows = card(missing[skipped], day, f"ci.{prefix}{skipped}")
+        rows.append([("Skip ›", f"v:ci.{prefix}{skipped + 1}"), ("Done for now", "v:home")])
+        return head + text, rows
+    else:
+        return _checkin_end(day, yesterday, keys, missing, trackers)
+    rows.append([("Done for now", "v:home")])
+    return head + text, rows
+
+
+def _checkin_end(day, yesterday, keys, missing, trackers):
+    rows = []
+    if not keys:
+        return ("<b>Your daily list is empty</b>\n\nPick what you want to log every day.",
+                [[("⚙️ My daily list", "v:daily")]])
+    lines = []
+    for key in keys:
+        shown = _shown(key, day)
+        lines.append(f"{_item_icon(key, trackers)} {escape(_names([key], trackers)[0])} "
+                     + (f"<b>{escape(shown)}</b>" if shown else "— skipped"))
+    when = "Yesterday" if yesterday else "Today"
+    if missing:
+        text = "<b>That's everything for now</b>\n\n" + "\n".join(lines)
+        rows.append([(f"🔁 Ask the {len(missing)} skipped again", f"v:ci.{'y' if yesterday else 't'}")])
+    else:
+        text = f"🎉 <b>{when} is logged</b>\n\n" + "\n".join(lines)
+    if not yesterday:
+        left = metrics.unlogged(day - timedelta(days=1), keys)
+        if left:
+            rows.append([(f"↩️ Finish yesterday · {len(left)} left", "v:ci.y")])
+    return text, rows
+
+
+# --- Log something else, and one item at a time -----------------------------------------------
+
+
+def other(arg=""):
+    day = _today()
+    daily = set(metrics.daily_list())
+
+    def label(key, name, mark):
+        logged = "✓ " if _shown(key, day) is not None else ""
+        return f"{logged}{mark} {name}{' ★' if key in daily else ''}"
+
+    buttons = [(label("sleep.duration", "Sleep", "😴"), "v:sleep")]
+    for t in _trackers():
+        buttons.append(_button(label(f"tracker:{t.slug}", t.name, icon(t)), "v", f"item.{t.slug}"))
+    if _spending_on():
+        buttons.append((label("expenses.total", "Spending", "💸"), "v:spend"))
+    buttons.append(("🏋️ Workout", "v:gym"))
+    rows = _rows(buttons, 2)
+    rows.append([("📝 Note", "p:note"), ("🏷 Tag the day", "p:tag")])
+    rows.append([("🧠 Weekly review", "v:review")])
+    text = ("<b>Log something else</b>\n<i>Everything you track. ✓ logged today · ★ on your daily list.</i>\n\n"
+            "You can also just type, e.g. <code>2 coffees, spent 12 groceries lunch</code>.")
+    return text, rows
+
+
+def item(arg=""):
+    tracker = Tracker.objects.filter(slug=arg, is_active=True).first()
+    if tracker is None:
+        return other()
+    text, rows = card(f"tracker:{tracker.slug}", _today(), "other")
+    return "<b>Today</b>\n\n" + text, rows
+
+
+# --- My daily list ---------------------------------------------------------------------
+
+
+REMINDER_TIMES = ("20", "21", "22")
+
+
+def daily_list(arg=""):
+    s = AppSettings.load()
+    items = daily_items()
+    on = sum(1 for i in items if i["on"])
+    reminder = f"{s.reminder_time:%H:%M}" if s.reminder_enabled else "off"
+    text = (f"<b>My daily list</b> · {on} {'thing' if on == 1 else 'things'}\n\n"
+            "Pick what you want to log every day. Check-in, Home and the evening reminder ask only about "
+            "these; the web app shows only these as missing. Everything else stays under "
+            "“Log something else”, or just type it.\n\n"
+            f"⏰ Evening reminder: <b>{reminder}</b>")
+    trackers = _all_trackers()
+    rows = _rows([_button(f"{'✅' if i['on'] else '⬜'} {_item_icon(i['key'], trackers)} {i['name']}", "t", i["key"])
+                  for i in items], 2)
+    current = s.reminder_time.strftime("%H") if s.reminder_enabled and s.reminder_time.minute == 0 else None
+    rows.append([(f"{'• ' if current == h else ''}⏰ {h}:00", f"t:rem.{h}") for h in REMINDER_TIMES]
+                + [(f"{'• ' if not s.reminder_enabled else ''}Off", "t:rem.off")])
+    return text, rows
 
 
 def rate(arg=""):
@@ -259,46 +529,6 @@ def gym(arg=""):
     return "\n".join(lines), _rows(buttons, 3)
 
 
-def more(arg=""):
-    rows = [[(f"{icon(t)} {t.name}…", f"p:track.{t.slug}")] for t in _trackers("duration") if _data("p", f"track.{t.slug}")]
-    rows.append([("📝 Note for today", "p:note"), ("🏷 Tag the day", "p:tag")])
-    rows.append([("🧠 Weekly review", "v:review")])
-    text = ("<b>More</b>\n\nDurations and notes need a few words from you: tap one and reply.\n"
-            "You can also just type anything, e.g. <code>2 coffees, spent 12 groceries lunch</code>.")
-    return text, rows
-
-
-def check(arg=""):
-    """Everything not logged today, each with one-tap answers."""
-    day = _today()
-    missing = set(metrics.unlogged(day))
-    rows, names = [], []
-    for t in _trackers():
-        if f"tracker:{t.slug}" not in missing:
-            continue
-        names.append(f"{icon(t)} {escape(t.name)}")
-        if t.kind == "scale":
-            lo, hi = int(t.min_value or 1), int(t.max_value or 5)
-            rows += _rows([_button(f"{icon(t)} {n}" if n == lo else str(n), "l", "check", f"{t.slug} {n}")
-                           for n in range(lo, hi + 1)], 5)
-        elif t.kind == "counter":
-            rows.append([b for b in [_button(f"{icon(t)} None", "l", "check", f"{t.slug} 0"),
-                                     *(_button(str(n), "l", "check", f"{t.slug} {n}") for n in (1, 2, 3))] if b])
-        elif t.kind == "habit":
-            rows.append([b for b in [_button(f"{icon(t)} {t.name} ✓", "l", "check", t.slug),
-                                     _button("✗", "l", "check", f"{t.slug} no")] if b])
-        else:
-            rows.append([b for b in [_button(f"{icon(t)} {t.name}…", "p", f"track.{t.slug}")] if b])
-    if "sleep.duration" in missing:
-        names.append("😴 Sleep")
-        rows.append([("😴 Sleep…", "v:sleep")])
-    if not names:
-        return "<b>Check-in</b>\n\nEverything is logged for today. 🎉", []
-    text = (f"<b>Check-in · {len(names)} left</b>\n{', '.join(names)}\n\n"
-            "<i>Each row answers the item named on its first button.</i>")
-    return text, rows
-
-
 def week(arg=""):
     end = _today()
     start, before = end - timedelta(days=6), end - timedelta(days=13)
@@ -325,6 +555,15 @@ def week(arg=""):
                 text += f" {'▲' if change > 0 else '▼'}{abs(change) * 100:.0f}%"
         lines.append(text)
     lines += ["", "<i>▲▼ compare with the 7 days before.</i>"]
+    goals = [g for g in (metrics.goal_progress(g, end) for g in Goal.objects.filter(is_active=True)) if g]
+    if goals:
+        lines += ["", "<b>Goals</b>"]
+        for g in goals:
+            m, goal, value = g["metric"], g["goal"], g["value"]
+            pending = goal.comparator == Goal.Comparator.AT_LEAST and goal.period != "day"
+            mark = "▫️" if value is None else "✅" if g["met"] else "⏳" if pending else "⚠️"
+            shown = "not logged" if value is None else f"{fmt.value(m.fmt, value)} of {fmt.value(m.fmt, goal.target)}"
+            lines.append(f"{mark} {escape(goal.name)} · {shown}")
     return "\n".join(lines), [[("🧠 Weekly review", "v:review")]]
 
 
@@ -341,6 +580,7 @@ def review(arg=""):
 HELP = """<b>How this works</b>
 
 This message is your dashboard. Tap to log; it updates in place.
+<b>Log today</b> asks about your daily list one thing at a time. Choose what's on it under <b>My daily list</b>.
 
 <b>Or just type</b>, and I'll show what I understood before saving:
 <code>2 coffees, spent 12.5 groceries lunch</code>
@@ -349,6 +589,8 @@ This message is your dashboard. Tap to log; it updates in place.
 
 <b>Commands</b>
 /menu — this dashboard at the bottom of the chat
+/check — log today, one question at a time
+/daily — choose what you log every day
 /habits /sleep /spend /gym /week — jump to a screen
 /review — this week's review
 /ask how did I sleep this month?
@@ -357,8 +599,12 @@ Any tracker works as a command too: <code>/coffee 2</code>"""
 
 
 SCREENS = {"home": home, "rate": rate, "habits": habits, "sleep": sleep, "spend": spend, "gym": gym,
-           "more": more, "check": check, "week": week, "help": help_, "review": review}
-PARENT = {"gym": "gym", "review": "more"}  # where Back goes from a screen with an argument / a sub-screen
+           "ci": checkin, "other": other, "item": item, "daily": daily_list, "week": week, "help": help_,
+           "review": review,
+           "check": checkin, "more": other}  # older buttons
+# Where Back goes from a screen with an argument / a sub-screen.
+PARENT = {"gym": "gym", "review": "other", "item": "other"}
+NO_NAV = {"ci", "check"}  # check-in cards carry their own "Done for now"
 
 
 def render(screen: str = "home", flash: Flash | None = None) -> Reply:
@@ -372,12 +618,12 @@ def render(screen: str = "home", flash: Flash | None = None) -> Reply:
         if flash.op:
             buttons.append([b for b in [_button("↩ Undo", "u", screen, flash.op)] if b])
     buttons += rows
-    if name != "home":
+    if name not in ("home", *NO_NAV):
         back = PARENT.get(name, "home") if arg or name == "review" else "home"
         nav = [("‹ Back", f"v:{back}")] if back != "home" else []
         buttons.append([*nav, ("🏠 Home", "v:home")])
     return Reply(text, [row for row in buttons if row], toast=f"{flash.mark} {flash.text}"[:190] if flash else "",
-                 screen=screen)
+                 screen=screen if len(screen) <= 32 else name)
 
 
 # --- Actions ------------------------------------------------------------------
@@ -428,6 +674,30 @@ def toggle_habit(slug: str) -> Reply:
     return render("habits", Flash(f"{tracker.name}: {'done' if done else 'not done'}", op=op.pk))
 
 
+def toggle(what: str) -> Reply:
+    """A switch on My daily list: an item ("tracker:coffee") or the reminder ("rem.21", "rem.off")."""
+    if what.startswith("rem."):
+        s = AppSettings.load()
+        hour = what.removeprefix("rem.")
+        if hour == "off":
+            s.reminder_enabled = False
+            message = "Evening reminder off"
+        elif hour in REMINDER_TIMES:
+            from datetime import time
+
+            s.reminder_enabled, s.reminder_time = True, time(int(hour))
+            message = f"Evening reminder at {hour}:00"
+        else:
+            return render("daily")
+        s.save(update_fields=["reminder_enabled", "reminder_time"])
+        return render("daily", Flash(message, mark="⏰"))
+    try:
+        name, on = toggle_daily(what)
+    except UnknownItem as e:
+        return render("daily", Flash(str(e), mark="⚠️"))
+    return render("daily", Flash(f"{name} {'added to' if on else 'removed from'} your daily list"))
+
+
 def undo_last(screen: str = "home") -> Reply:
     op = Operation.objects.filter(source=SOURCE, undone_at__isnull=True).first()
     if op is None:
@@ -445,8 +715,32 @@ class Question:
     screen: str  # shown after the answer is saved
 
 
-def question(key: str) -> Question | None:
+def _parts(key: str) -> tuple[str, str, str]:
+    """"track.read@ci.y0" -> ("track", "read", "ci.y0"): the question, its
+    argument, and the screen to return to (check-in cards set it)."""
+    key, _, back = key.partition("@")
     kind, _, arg = key.partition(".")
+    return kind, arg, back
+
+
+def _for_yesterday(back: str) -> bool:
+    return back.startswith("ci.y")
+
+
+def question(key: str) -> Question | None:
+    q = _question(key)
+    kind, _, back = _parts(key)
+    if q is None or not back:
+        return q
+    text = q.text + ("\n<i>For yesterday.</i>" if _for_yesterday(back) and kind != "sleep" else "")
+    return Question(text, q.placeholder, back)
+
+
+def _question(key: str) -> Question | None:
+    kind, arg, back = _parts(key)
+    if kind == "spendany":
+        return Question("💸 <b>How much, and on what?</b>\n<i>The amount and a category, e.g. 12.50 groceries lunch.</i>",
+                        "12.50 groceries lunch", "spend")
     if kind == "spend":
         category = ExpenseCategory.objects.filter(slug=arg, is_active=True).first()
         if category:
@@ -461,6 +755,9 @@ def question(key: str) -> Question | None:
         if label:
             return Question(f"{WORKOUT_ICONS.get(arg, '🏋️')} <b>{label}</b> · how many minutes?", "50", "gym")
     elif kind == "sleep":
+        if _for_yesterday(back):
+            return Question("😴 <b>When did you sleep the night before yesterday?</b>\n<i>Bed and wake times. "
+                            "Woke up in the night? 22:00-1:00, 1:30-6:40</i>", "23:30-7:10", "sleep")
         return Question("😴 <b>When did you sleep?</b>\n<i>Bed and wake times; start with “yesterday” "
                         "for an earlier night. Woke up in the night? 22:00-1:00, 1:30-6:40</i>", "23:30-7:10", "sleep")
     elif kind == "note":
@@ -475,8 +772,12 @@ def question(key: str) -> Question | None:
 def grammar_for(key: str, answer: str) -> str:
     """The grammar text an answer stands for: "12.50 lunch" to spend.groceries
     becomes "spent 12.50 groceries lunch"."""
-    kind, _, arg = key.partition(".")
+    kind, arg, back = _parts(key)
     answer = " ".join(answer.split())
+    if _for_yesterday(back) and not answer.lower().startswith(("yesterday", "today")):
+        return "yesterday " + grammar_for(key.partition("@")[0], answer)
+    if kind == "spendany":
+        return answer if answer.split()[0].lower() in ("spent", "spend", "paid") else f"spent {answer}"
     if kind == "spend":
         amount, _, rest = answer.partition(" ")
         return f"spent {amount} {arg} {rest}".strip()
@@ -499,9 +800,11 @@ def grammar_for(key: str, answer: str) -> str:
 def _check(key: str, answer: str) -> str:
     """Answers that need a number must start with one; otherwise the grammar
     would happily log "legs" with no length, or read "a while" as a note."""
-    kind, _, arg = key.partition(".")
+    kind, arg, _ = _parts(key)
     first = (answer.split() or [""])[0]
-    if kind == "spend":
+    if kind == "spendany" and first.lower() in ("spent", "spend", "paid"):
+        first = (answer.split() + ["", ""])[1]
+    if kind in ("spend", "spendany"):
         try:
             Decimal(first.replace(",", "."))
         except ArithmeticError:
