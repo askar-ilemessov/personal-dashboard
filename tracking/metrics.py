@@ -2,7 +2,11 @@
 
 Metric keys (also used by Goal.metric):
     tracker:<slug>      the tracker's daily value
-    sleep.duration      minutes slept, by wake day
+    sleep.duration      minutes asleep, by wake day (stretches minus time awake)
+    sleep.wakeups       times awake in the night (None when not answered)
+    sleep.awake         minutes awake in the night (None when not answered)
+    sleep.inbed         minutes from first bedtime to last wake-up
+    sleep.rested        how rested, 1-5
     expenses.total      spend in the default currency
     exercise.minutes    total workout minutes
     exercise.sessions   number of workouts
@@ -13,9 +17,10 @@ means none, so they return 0.
 """
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
+from itertools import pairwise
 
 from django.db.models import Count, Min, Sum
 
@@ -27,6 +32,7 @@ from .models import (
     Expense,
     ExpenseCategory,
     NoSpendDay,
+    SleepNight,
     SleepSession,
     Tracker,
     Workout,
@@ -48,14 +54,129 @@ def tracker_series(tracker: Tracker, start: date, end: date) -> Series:
     return out
 
 
-def sleep_series(start: date, end: date) -> Series:
-    out = _empty(start, end)
-    sessions = SleepSession.objects.filter(
-        day__range=(start, end), bedtime__isnull=False, wake_time__isnull=False
-    )
-    for s in sessions:
-        out[s.day] = (out[s.day] or Decimal(0)) + Decimal(s.duration_min)
+@dataclass
+class Night:
+    """One night, by wake day: its stretches of sleep and what was reported
+    about it (SleepNight). Minutes are ints; None means not logged or not
+    answered, never 0."""
+
+    day: date
+    stretches: list = field(default_factory=list)
+    details: SleepNight | None = None
+
+    @property
+    def breaks(self) -> list:
+        """(woke, asleep again) between stretches: wake-ups with known times."""
+        return [(a.wake_time, b.bedtime) for a, b in pairwise(self.stretches)]
+
+    @property
+    def break_min(self) -> int:
+        return sum(int((b - a).total_seconds() // 60) for a, b in self.breaks)
+
+    @property
+    def bedtime(self):
+        return self.stretches[0].bedtime if self.stretches else None
+
+    @property
+    def wake_time(self):
+        return self.stretches[-1].wake_time if self.stretches else None
+
+    @property
+    def in_bed(self) -> int | None:
+        return int((self.wake_time - self.bedtime).total_seconds() // 60) if self.stretches else None
+
+    @property
+    def latency(self) -> int:
+        return self.details.latency_min if self.details else 0
+
+    @property
+    def wakeups(self) -> int | None:
+        reported = self.details.wakeups if self.details else None
+        if reported is None:
+            return len(self.breaks) or None
+        return max(reported, len(self.breaks))
+
+    @property
+    def awake(self) -> int | None:
+        """Minutes awake in the night (not counting falling asleep)."""
+        if self.wakeups is None:
+            return None
+        return max(self.details.awake_min or 0 if self.details else 0, self.break_min)
+
+    @property
+    def about(self) -> bool:
+        """Some wake-ups have no length, so asleep time is a little high."""
+        reported = self.details.wakeups if self.details else None
+        return bool(reported and reported > len(self.breaks) and self.details.awake_min is None)
+
+    @property
+    def asleep(self) -> int | None:
+        if not self.stretches:
+            return None
+        slept = sum(int((x.wake_time - x.bedtime).total_seconds() // 60) for x in self.stretches)
+        extra = max(0, (self.details.awake_min or 0) - self.break_min) if self.details else 0
+        return max(0, slept - self.latency - extra)
+
+    @property
+    def rested(self) -> int | None:
+        return self.details.rested if self.details else None
+
+    @property
+    def reasons(self) -> list[str]:
+        return [SleepNight.REASONS[r] for r in self.details.reason_list if r in SleepNight.REASONS] if self.details else []
+
+    @property
+    def efficiency(self) -> int | None:
+        """Share of time in bed spent asleep, in percent."""
+        return round(self.asleep / self.in_bed * 100) if self.in_bed else None
+
+
+def nights(start: date, end: date) -> dict[date, Night]:
+    """Every night between `start` and `end` (wake days) with finished
+    stretches or reported details."""
+    out: dict[date, Night] = {}
+    for x in SleepSession.objects.filter(day__range=(start, end), bedtime__isnull=False,
+                                         wake_time__isnull=False).order_by("bedtime"):
+        out.setdefault(x.day, Night(x.day)).stretches.append(x)
+    for d in SleepNight.objects.filter(day__range=(start, end)):
+        out.setdefault(d.day, Night(d.day)).details = d
     return out
+
+
+def night_summary(day: date) -> Night | None:
+    return nights(day, day).get(day)
+
+
+def _night_series(start: date, end: date, attr: str) -> Series:
+    out = _empty(start, end)
+    for d, n in nights(start, end).items():
+        if not n.stretches and attr != "rested":
+            continue
+        v = getattr(n, attr)
+        out[d] = None if v is None else Decimal(v)
+    return out
+
+
+def sleep_series(start: date, end: date) -> Series:
+    return _night_series(start, end, "asleep")
+
+
+def usual_night(days_back: int = 21) -> tuple[str, str] | None:
+    """Typical first bedtime and last wake-up over the last three weeks (the
+    median, to 5 minutes), once at least three nights are logged: ("23:30", "7:10")."""
+    s = AppSettings.load()
+    today = days.today(s)
+    found = [n for n in nights(today - timedelta(days=days_back), today).values() if n.stretches]
+    if len(found) < 3:
+        return None
+
+    def median(moments, anchor):
+        offsets = sorted(((m.astimezone(s.tz).hour - anchor) % 24) * 60 + m.astimezone(s.tz).minute for m in moments)
+        mid = offsets[len(offsets) // 2]
+        total = (round(mid / 5) * 5 + anchor * 60) % (24 * 60)
+        return f"{total // 60}:{total % 60:02d}"
+
+    return median([n.bedtime for n in found], 12), median([n.wake_time for n in found], 0)
 
 
 def _clock_series(start: date, end: date, field: str, anchor_hour: int) -> Series:
@@ -94,6 +215,8 @@ def series(metric: str, start: date, end: date) -> Series:
         return _grouped(Expense.objects, Sum("amount_base"), start, end)
     if metric == "expenses.discretionary":
         return _grouped(Expense.objects.filter(recurring__isnull=True), Sum("amount_base"), start, end)
+    if metric in _NIGHT_ATTRS:
+        return _night_series(start, end, _NIGHT_ATTRS[metric])
     if metric == "sleep.bedtime":
         return _clock_series(start, end, "bedtime", 12)
     if metric == "sleep.wake":
@@ -103,6 +226,10 @@ def series(metric: str, start: date, end: date) -> Series:
     if metric == "exercise.sessions":
         return _grouped(Workout.objects, Count("id"), start, end)
     raise KeyError(f"Unknown metric {metric!r}")
+
+
+_NIGHT_ATTRS = {"sleep.wakeups": "wakeups", "sleep.awake": "awake", "sleep.inbed": "in_bed",
+                "sleep.rested": "rested"}
 
 
 def value(metric: str, day: date) -> Decimal | None:
@@ -228,6 +355,10 @@ _FIXED = {
                                      "money", agg="sum"),
     "sleep.bedtime": Metric("sleep.bedtime", "Bedtime", "sleep", "bedtime"),
     "sleep.wake": Metric("sleep.wake", "Wake-up time", "sleep", "clock"),
+    "sleep.wakeups": Metric("sleep.wakeups", "Wake-ups", "sleep", "count"),
+    "sleep.awake": Metric("sleep.awake", "Awake in the night", "sleep", "minutes"),
+    "sleep.inbed": Metric("sleep.inbed", "Time in bed", "sleep", "minutes"),
+    "sleep.rested": Metric("sleep.rested", "Rested", "sleep", "count"),
 }
 _TRACKER_FMT = {"habit": "habit", "counter": "count", "duration": "minutes", "scale": "count"}
 

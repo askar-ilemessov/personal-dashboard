@@ -343,8 +343,13 @@ def sleep(request):
                 last_wake[x.day] = x.wake_time
         bed = _mean_clock(list(first_bed.values()), s, 12)
         wake = _mean_clock(list(last_wake.values()), s, 0)
+        from . import night
+
+        shown = max(rng["start"], rng["end"] - timedelta(days=30))  # a strip longer than a month is unreadable
         return {"extra_stats": [{"label": "Average bedtime", "value": bed or "—"},
-                                {"label": "Average wake-up", "value": wake or "—"}]}
+                                {"label": "Average wake-up", "value": wake or "—"},
+                                *night.stats(rng["start"], rng["end"])],
+                "nights": night.strip(shown, rng["end"], s)}
 
     return _detail(request, metrics.get("sleep.duration"), "sleep", SleepSession.objects.all(), "sleep", extra)
 
@@ -519,8 +524,8 @@ def log(request):
         elif kind == "sleep":
             bed, wake = p.get("bed", "").strip(), p.get("wake", "").strip()
             span, now = p.get("range", "").strip(), p.get("now", "")
-            if span:  # "23:30-7:10" from the Home log list
-                text = f"slept {span}"
+            if span:  # "23:30-7:10", "7h30" or "23-7, woke twice ~30m" from the Home log list
+                text = f"slept {span}" if span[:1].isdigit() else span
             elif now in ("bed", "wake"):  # "Going to bed" / "I'm up" buttons, today only
                 text = "slept" if now == "bed" else "woke"
             elif bed or wake:

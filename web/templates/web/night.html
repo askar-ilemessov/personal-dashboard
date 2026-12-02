@@ -1,0 +1,127 @@
+{% extends "web/base.html" %}
+{% block title %}Night of {{ day|date:"M j" }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div class="day-title">
+    <a class="btn round" href="{% url 'web:night' prev.isoformat %}" aria-label="The night before">‹</a>
+    <div>
+      <p class="sub sub-above"><a href="{% url 'web:sleep' %}">Sleep</a> · <a href="{% url 'web:day' day.isoformat %}">{{ day|date:"l j" }}</a></p>
+      <h1>Night of {{ prev|date:"D" }} → {{ day|date:"D j M" }}</h1>
+    </div>
+    {% if next %}<a class="btn round" href="{% url 'web:night' next.isoformat %}" aria-label="The night after">›</a>{% else %}<span class="btn round ghost" aria-hidden="true">›</span>{% endif %}
+  </div>
+</header>
+
+{{ state|json_script:"night-state" }}
+<form class="panel night-editor" hx-post="{{ save_url }}" hx-swap="none"
+      x-data="night(JSON.parse(document.getElementById('night-state').textContent))">
+  <input type="hidden" name="night" :value="JSON.stringify(payload())">
+
+  <div class="night-head">
+    <p class="night-total"><b x-text="(unknown ? 'about ' : '') + dur(asleep)"></b> asleep
+      <span class="muted">· <span x-text="dur(inBed)"></span> in bed<template x-if="answered && wakes.length"><span> · awake <span x-text="dur(awake)"></span></span></template></span></p>
+    {% if not state.logged %}<p class="hint">Not saved yet. These are your usual times; change them and save.</p>{% endif %}
+  </div>
+
+  <div class="nightbar" aria-hidden="true">
+    <div class="inbed" :style="span(bed, inBed)"></div>
+    <template x-if="latency"><div class="lat" :style="span(bed, latency)"></div></template>
+    <template x-for="(w, i) in wakes" :key="i">
+      <div :class="w.at && w.min ? 'gap' : 'gap vague'" :style="w.at && w.min ? span(w.at, w.min) : vague(i)"></div>
+    </template>
+  </div>
+  <div class="night-axis" aria-hidden="true"><span>20:00</span><span>0:00</span><span>4:00</span><span>8:00</span><span>12:00</span></div>
+
+  <div class="night-times">
+    <div class="field"><span class="field-label" id="bed-label">Went to bed</span>
+      <span class="stepper" role="group" aria-labelledby="bed-label">
+        <button type="button" @click="bed = shift(bed, -15)" aria-label="15 minutes earlier">−</button>
+        <output class="num" x-text="bed"></output>
+        <button type="button" @click="bed = shift(bed, 15)" aria-label="15 minutes later">+</button>
+      </span></div>
+    <div class="field"><span class="field-label" id="up-label">Got up</span>
+      <span class="stepper" role="group" aria-labelledby="up-label">
+        <button type="button" @click="up = shift(up, -15)" aria-label="15 minutes earlier">−</button>
+        <output class="num" x-text="up"></output>
+        <button type="button" @click="up = shift(up, 15)" aria-label="15 minutes later">+</button>
+      </span></div>
+    <button type="button" class="pill-btn quiet" @click="bed = usual[0]; up = usual[1]">Your usual · <span x-text="usual[0] + '–' + usual[1]"></span></button>
+  </div>
+
+  <fieldset class="field">
+    <legend class="field-label">Took a while to fall asleep?</legend>
+    <div class="chips">
+      <template x-for="m in [0, 15, 30, 60, 90]" :key="m">
+        <button type="button" class="pill-btn quiet" :class="latency === m && 'on'" :aria-pressed="latency === m" @click="latency = m" x-text="m ? dur(m) : 'No'"></button>
+      </template>
+    </div>
+  </fieldset>
+
+  <fieldset class="field">
+    <legend class="field-label">Woke up in the night?</legend>
+    <div class="chips">
+      <button type="button" class="pill-btn quiet" :class="!answered && 'on'" :aria-pressed="!answered" @click="answered = false; wakes = []">Not saying</button>
+      <button type="button" class="pill-btn quiet" :class="answered && !wakes.length && 'on'" :aria-pressed="answered && !wakes.length" @click="answered = true; wakes = []">Slept through</button>
+      <button type="button" class="pill-btn quiet" :class="answered && wakes.length && 'on'" :aria-pressed="answered && wakes.length > 0" @click="answered = true; if (!wakes.length) addWake()">Yes</button>
+    </div>
+  </fieldset>
+
+  <template x-if="answered">
+    <div class="wakes">
+      <template x-for="(w, i) in wakes" :key="i">
+        <div class="wake">
+          <div class="wake-head"><b x-text="'Wake-up ' + (i + 1)"></b><button type="button" class="link-btn" @click="wakes.splice(i, 1)">Remove</button></div>
+          <div class="wake-row"><span class="field-label">When</span>
+            <template x-if="w.at">
+              <span class="wake-when">
+                <span class="stepper" role="group" :aria-label="'Wake-up ' + (i + 1) + ' time'">
+                  <button type="button" @click="w.at = shift(w.at, -15)" aria-label="15 minutes earlier">−</button>
+                  <output class="num" x-text="w.at"></output>
+                  <button type="button" @click="w.at = shift(w.at, 15)" aria-label="15 minutes later">+</button>
+                </span>
+                <button type="button" class="link-btn" @click="w.at = null">Don't know when</button>
+              </span>
+            </template>
+            <template x-if="!w.at">
+              <span class="wake-when"><button type="button" class="pill-btn quiet" @click="w.at = middle()">Add a time</button><span class="hint">Not known is fine</span></span>
+            </template>
+          </div>
+          <div class="wake-row"><span class="field-label">Awake for</span>
+            <div class="chips">
+              <template x-if="w.min !== null && ![5, 15, 30, 45, 60, 90].includes(w.min)">
+                <button type="button" class="pill-btn quiet on" aria-pressed="true" x-text="dur(w.min)"></button>
+              </template>
+              <template x-for="m in [5, 15, 30, 45, 60, 90]" :key="m">
+                <button type="button" class="pill-btn quiet" :class="w.min === m && 'on'" :aria-pressed="w.min === m" @click="w.min = m" x-text="dur(m)"></button>
+              </template>
+              <button type="button" class="pill-btn quiet" :class="w.min === null && 'on'" :aria-pressed="w.min === null" @click="w.min = null">Not sure</button>
+            </div>
+          </div>
+        </div>
+      </template>
+      <button type="button" class="pill-btn" @click="addWake()">+ Woke up again</button>
+      <fieldset class="field">
+        <legend class="field-label">What woke you? <span class="muted">(optional)</span></legend>
+        <div class="chips">
+          {% for key, label in reasons %}
+          <button type="button" class="pill-btn quiet" :class="reasons.includes('{{ key }}') && 'on'" :aria-pressed="reasons.includes('{{ key }}')" @click="toggleReason('{{ key }}')">{{ label }}</button>
+          {% endfor %}
+        </div>
+      </fieldset>
+    </div>
+  </template>
+  <template x-if="!answered"><p class="hint dashed-note">Left blank, this night doesn't count towards wake-up averages.</p></template>
+
+  <fieldset class="field">
+    <legend class="field-label">How rested do you feel?</legend>
+    <div class="chips">
+      <template x-for="v in [1, 2, 3, 4, 5]" :key="v">
+        <button type="button" class="pill-btn quiet" :class="rested === v && 'on'" :aria-pressed="rested === v" @click="rested = rested === v ? null : v" x-text="v"></button>
+      </template>
+      <span class="hint">1 exhausted · 5 fully rested</span>
+    </div>
+  </fieldset>
+
+  <div class="actions"><button class="btn primary">Save night</button><span class="hint">One change, so Undo puts the whole night back.</span></div>
+</form>
+{% endblock %}

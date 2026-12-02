@@ -620,3 +620,47 @@ body.setup { min-height: 100vh; }
 .telegram p { margin: 0 0 0.6rem; }
 .telegram p:last-child { margin-bottom: 0; }
 .telegram .btn { margin-right: 0.4rem; }
+
+/* Nights: one bar per night on a 20:00–12:00 clock. Asleep is the sleep hue;
+   awake inside the night is hatched; lying awake before sleep is a softer hatch;
+   a wake-up with no known time is a thin mark. */
+.nightbar { position: relative; height: 52px; border-radius: var(--radius-cell); background: var(--surface-sunk); overflow: hidden; }
+.nightbar .inbed { position: absolute; top: 0; bottom: 0; background: var(--sleep); border-radius: var(--radius-cell); }
+.nightbar .gap { position: absolute; top: 6px; bottom: 6px; border-radius: 6px; background: repeating-linear-gradient(-45deg, var(--surface) 0 4px, var(--sleep-soft) 4px 8px); }
+.nightbar .gap.vague { top: auto; bottom: 6px; height: 8px; }
+.nightbar .lat { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(-45deg, var(--sleep-soft) 0 4px, transparent 4px 8px); border-right: 2px solid var(--surface); }
+.night-axis { display: flex; justify-content: space-between; font-size: 0.75rem; font-weight: 700; color: var(--ink-faint); margin-top: 4px; }
+.night-editor { display: grid; gap: 1.1rem; }
+.night-editor fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.night-total { margin: 0; font-size: 1.05rem; }
+.night-total b { font-family: var(--font-display); font-size: 1.5rem; letter-spacing: -0.02em; }
+.night-times { display: flex; flex-wrap: wrap; gap: 1rem 1.4rem; align-items: flex-end; }
+.night-editor .field { display: grid; gap: 0.4rem; }
+.field-label { font-size: 0.8rem; font-weight: 800; color: var(--ink-muted); padding: 0; }
+.night-editor .stepper output { min-width: 3.6rem; text-align: center; font-family: var(--font-display); font-weight: 700; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.chips .hint { margin: 0 0 0 0.3rem; }
+.wakes { display: grid; gap: 0.7rem; justify-items: start; }
+.wake { background: var(--surface-sunk); border-radius: var(--radius-tile); padding: 0.8rem; display: grid; gap: 0.7rem; justify-self: stretch; }
+.wake .pill-btn.quiet { background: var(--surface); }
+.wake .pill-btn.quiet.on { background: var(--ink-muted); }
+.wake-head { display: flex; justify-content: space-between; align-items: center; }
+.wake-row { display: grid; gap: 0.35rem; }
+.wake-when { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.wake-when .hint { margin: 0; }
+.link-btn { font: inherit; font-weight: 800; color: var(--link); background: none; border: 0; cursor: pointer; min-height: var(--tap-min); padding: 0 0.3rem; }
+.dashed-note { border: 2px dashed var(--line-dashed); border-radius: var(--radius-tile); padding: 0.7rem 0.9rem; margin: 0; }
+.night-editor .actions { align-items: center; }
+.night-editor .actions .hint { margin: 0; }
+.nights { display: grid; gap: 6px; }
+.nights-row { display: grid; grid-template-columns: 4.2rem minmax(0, 1fr) 5.4rem; gap: 0.7rem; align-items: center; font-size: 0.85rem; font-weight: 700; color: var(--ink); border-radius: var(--radius-cell); }
+.nights-row:hover { text-decoration: none; background: var(--surface-sunk); }
+.nights-row .nightbar { height: 22px; border-radius: 7px; }
+.nights-row .nightbar .inbed { border-radius: 6px; }
+.nights-row .nightbar .gap { top: 3px; bottom: 3px; border-radius: 3px; }
+.nights-row .nightbar .gap.vague { height: 4px; bottom: 3px; }
+.nights-row .unlogged { position: absolute; inset: 2px; border: 2px dashed var(--line-dashed); border-radius: 6px; }
+.nights-row .d { color: var(--ink-muted); }
+.nights-row .t { text-align: right; font-variant-numeric: tabular-nums; }
+.nights-axis { margin: 4px 6.1rem 0 4.9rem; }
+.logrow-link { font-size: 0.86rem; font-weight: 800; }

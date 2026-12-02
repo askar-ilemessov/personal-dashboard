@@ -193,6 +193,42 @@ document.addEventListener("alpine:init", () => {
     },
   }));
 
+  // The night editor (night.html). Times are "HH:MM"; the bar runs 20:00–12:00.
+  Alpine.data("night", (state) => ({
+    ...state,
+    shift(t, d) {
+      const [h, m] = t.split(":").map(Number);
+      const total = (((h * 60 + m + d) % 1440) + 1440) % 1440;
+      return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+    },
+    offset(t) { const [h, m] = t.split(":").map(Number); return ((h - 20 + 24) % 24) * 60 + m; },
+    dur(m) {
+      m = Math.max(0, Math.round(m));
+      const h = Math.floor(m / 60), r = m % 60;
+      return h ? (r ? `${h}h ${String(r).padStart(2, "0")}m` : `${h}h`) : `${r}m`;
+    },
+    get inBed() { return this.offset(this.up) - this.offset(this.bed); },
+    get awake() { return this.wakes.reduce((s, w) => s + (w.min || 0), 0); },
+    get unknown() { return this.answered && this.wakes.some((w) => w.min === null); },
+    get asleep() { return this.inBed - this.latency - this.awake; },
+    pct(m) { return Math.max(0, Math.min(100, (m / 960) * 100)); },
+    span(t, minutes) { const a = this.offset(t); return `left:${this.pct(a)}%;width:${this.pct(a + minutes) - this.pct(a)}%`; },
+    vague(i) {
+      const untimed = this.wakes.filter((w) => !(w.at && w.min));
+      const k = untimed.indexOf(this.wakes[i]);
+      const start = this.offset(this.bed) + this.latency;
+      const mid = start + ((this.offset(this.up) - start) * (k + 1)) / (untimed.length + 1);
+      return `left:${this.pct(mid - 5)}%;width:${this.pct(10)}%`;
+    },
+    middle() { return this.shift(this.bed, Math.round(this.inBed / 2 / 15) * 15); },
+    addWake() { this.wakes.push({ at: null, min: 15 }); },
+    toggleReason(r) { this.reasons = this.reasons.includes(r) ? this.reasons.filter((x) => x !== r) : [...this.reasons, r]; },
+    payload() {
+      return { bed: this.bed, up: this.up, latency: this.latency, answered: this.answered, wakes: this.wakes,
+               reasons: this.reasons, rested: this.rested };
+    },
+  }));
+
   Alpine.data("toast", () => ({
     visible: false, message: "", error: false, op: null, timer: null,
     show(detail) {

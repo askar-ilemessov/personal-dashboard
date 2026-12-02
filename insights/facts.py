@@ -23,6 +23,9 @@ PAIRS = [
     ("tracker:screen", "sleep.duration", 1),
     ("tracker:screen", "sleep.bedtime", 1),
     ("tracker:alcohol", "sleep.wake", 1),
+    ("tracker:alcohol", "sleep.wakeups", 1),
+    ("tracker:coffee", "sleep.wakeups", 1),
+    ("sleep.wakeups", "tracker:mood", 0),
     ("tracker:alcohol", "tracker:mood", 1),
     ("exercise.minutes", "tracker:mood", 0),
     ("sleep.duration", "tracker:coffee", 0),
@@ -31,11 +34,12 @@ PAIRS = [
 ]
 
 _MORE = {"sleep.duration": "more sleep", "exercise.minutes": "more exercise", "sleep.bedtime": "a later bedtime",
-         "sleep.wake": "a later wake-up"}
+         "sleep.wake": "a later wake-up", "sleep.wakeups": "waking up more in the night"}
 _EFFECT = {  # (when it goes up, when it goes down)
     "sleep.duration": ("you tend to sleep longer", "you tend to sleep less"),
     "sleep.bedtime": ("you tend to go to bed later", "you tend to go to bed earlier"),
     "sleep.wake": ("you tend to wake up later", "you tend to wake up earlier"),
+    "sleep.wakeups": ("you tend to wake up more in the night", "you tend to wake up less in the night"),
 }
 
 

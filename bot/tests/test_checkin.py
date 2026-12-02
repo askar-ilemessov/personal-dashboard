@@ -90,14 +90,15 @@ def test_check_in_for_yesterday_logs_yesterday():
 
 def test_sleep_offers_your_usual_times():
     only("sleep.duration")
-    assert data(screens.render("ci")) == ["p:sleep@ci.t0", "v:ci.t1", "v:home"]
+    assert data(screens.render("ci"))[-3:] == ["p:sleep@nt.tc", "v:ci.t1", "v:home"]
     today = days.today()
     for n, (bed, wake) in enumerate([("23:30", "7:10"), ("23:20", "7:00"), ("0:10", "7:40")], start=1):
         log(f"{(today - timedelta(days=n)).isoformat()} slept {bed}-{wake}")
     card = screens.render("ci")
-    assert ("🌙 23:30 → 7:10 · your usual", "l:ci.t0:slept 23:30-7:10") in card.buttons[0]
-    done = tap("l:ci.t0:slept 23:30-7:10")
-    assert "🎉" in done.text and metrics.value("sleep.duration", today) == 460
+    assert ("🌙 23:30 → 7:10 · your usual", "l:nt.tc:slept 23:30-7:10") in card.buttons[0]
+    night = tap("l:nt.tc:slept 23:30-7:10")  # then the night card, with "Next" back to the check-in
+    assert "Did you wake up in the night?" in night.text and ("Next ›", "v:ci.t0") in night.buttons[-1]
+    assert "🎉" in tap("v:ci.t0").text and metrics.value("sleep.duration", today) == 460
 
 
 def test_spending_stays_open_after_a_purchase():

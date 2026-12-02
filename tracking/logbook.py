@@ -13,6 +13,7 @@ import calendar
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from itertools import pairwise
 
 from django.apps import apps
 from django.db import transaction
@@ -31,6 +32,7 @@ from .models import (
     NoSpendDay,
     Operation,
     RecurringExpense,
+    SleepNight,
     SleepSession,
     Tag,
     Tracker,
@@ -78,6 +80,42 @@ class SleepLog(Intent):
 
     bedtime: datetime | None = None
     wake_time: datetime | None = None
+
+
+class _Unset:
+    def __repr__(self):
+        return "UNSET"
+
+
+UNSET = _Unset()  # NightLog: "leave this as it is"
+
+
+@dataclass(frozen=True, kw_only=True)
+class NightLog(Intent):
+    """The details of one night, by wake day: `day`, or None for the latest
+    night (one that ended in the last 18 hours, else today's). Fields left
+    UNSET keep what is there.
+
+    Times: bedtime + wake_time (and breaks, ((awake from, asleep again), ...))
+    replace the night's stretches; add_break (clock time, minutes) splits the
+    stretch it falls in; shift_bed / shift_wake move the first bedtime / the
+    last wake-up by minutes.
+    Details (SleepNight): wakeups and awake_min are totals for the night
+    (None = not answered / not known), latency_min, reasons (keys of
+    SleepNight.REASONS; add_reason adds one), rested 1-5."""
+
+    bedtime: datetime | None = None
+    wake_time: datetime | None = None
+    breaks: tuple = ()
+    add_break: tuple | None = None
+    shift_bed: int = 0
+    shift_wake: int = 0
+    wakeups: object = UNSET
+    awake_min: object = UNSET
+    latency_min: object = UNSET
+    reasons: object = UNSET
+    add_reason: str = ""
+    rested: object = UNSET
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -321,6 +359,9 @@ def _apply_sleep(intent: SleepLog, ctx: _Ctx):
         )
         if overlapping:
             night = ctx.update(overlapping, bedtime=bed, wake_time=wake, day=wake_day(wake))
+            # Retyping a whole night over one with a break replaces all of it.
+            for other in SleepSession.objects.exclude(pk=night.pk).filter(bedtime__lt=wake, wake_time__gt=bed):
+                ctx.delete(other)
         else:
             night = ctx.create(SleepSession, bedtime=bed, wake_time=wake, day=wake_day(wake))
         _join_night(night, ctx)
@@ -339,6 +380,143 @@ def _apply_sleep(intent: SleepLog, ctx: _Ctx):
             _join_night(ctx.update(open_session, wake_time=wake, day=wake_day(wake)), ctx)
         else:
             ctx.create(SleepSession, wake_time=wake, day=wake_day(wake))
+
+
+LATEST_NIGHT = timedelta(hours=18)
+MAX_NIGHT = timedelta(hours=16)
+
+
+def _night_day(intent: NightLog, ctx: _Ctx) -> date:
+    tz = ctx.settings.tz
+    if intent.day:
+        return intent.day
+    if intent.wake_time:
+        return days.to_aware(intent.wake_time, ctx.settings).astimezone(tz).date()
+    latest = (SleepSession.objects.filter(wake_time__isnull=False, wake_time__gte=ctx.now - LATEST_NIGHT)
+              .order_by("-wake_time").first())
+    return latest.day if latest else ctx.now.astimezone(tz).date()
+
+
+def _stretches(day: date) -> list:
+    return list(SleepSession.objects.filter(day=day, bedtime__isnull=False, wake_time__isnull=False)
+                .order_by("bedtime"))
+
+
+def _minutes(value, label: str, low: int, high: int, allow_none: bool = True):
+    if value is None and allow_none:
+        return None
+    try:
+        n = int(_decimal(value, label))
+    except LogError:
+        raise LogError(f"{label.capitalize()} needs a number.") from None
+    if not low <= n <= high:
+        raise LogError(f"{label.capitalize()} must be between {low} and {high}.")
+    return n
+
+
+def _replace_night(intent: NightLog, day: date, ctx: _Ctx) -> None:
+    s = ctx.settings
+    if not (intent.bedtime and intent.wake_time):
+        raise LogError("A night needs both a bedtime and a time you got up.")
+    bed, wake = days.to_aware(intent.bedtime, s), days.to_aware(intent.wake_time, s)
+    if not timedelta(0) < wake - bed <= MAX_NIGHT:
+        raise LogError("Getting up has to be after going to bed, within 16 hours.")
+    edges, last = [bed], bed
+    for start, end in sorted((days.to_aware(a, s), days.to_aware(b, s)) for a, b in intent.breaks):
+        if not last < start < end < wake:
+            raise LogError("Each time awake has to be inside the night, with sleep around it, and not overlap another.")
+        edges += [start, end]
+        last = end
+    edges.append(wake)
+    old = SleepSession.objects.filter(day=day) | SleepSession.objects.filter(bedtime__lt=wake, wake_time__gt=bed) \
+        | SleepSession.objects.filter(wake_time__isnull=True, bedtime__gte=bed - NIGHT_GAP, bedtime__lt=wake)
+    for row in old.distinct():
+        ctx.delete(row)
+    for start, end in zip(edges[::2], edges[1::2]):
+        ctx.create(SleepSession, bedtime=start, wake_time=end, day=day)
+
+
+def _add_break(intent: NightLog, day: date, ctx: _Ctx) -> None:
+    tz = ctx.settings.tz
+    clock, minutes = intent.add_break
+    minutes = _minutes(minutes, "time awake", 1, 600, allow_none=False)
+    stretches = _stretches(day)
+    if not stretches:
+        raise LogError("Log the night's times first, then when you were awake.")
+    for st in stretches:
+        for d in {st.bedtime.astimezone(tz).date(), st.wake_time.astimezone(tz).date()}:
+            at = datetime.combine(d, clock, tzinfo=tz)
+            if st.bedtime < at and at + timedelta(minutes=minutes) < st.wake_time:
+                end = st.wake_time
+                ctx.update(st, wake_time=at)
+                ctx.create(SleepSession, bedtime=at + timedelta(minutes=minutes), wake_time=end, day=st.day)
+                return
+    raise LogError(f"Awake at {clock:%H:%M} for {minutes} min doesn't fit inside that night's sleep.")
+
+
+def _shift(day: date, ctx: _Ctx, bed_min: int, wake_min: int) -> None:
+    stretches = _stretches(day)
+    if not stretches:
+        raise LogError("Log the night's times first.")
+    if bed_min:
+        first = stretches[0]
+        new = first.bedtime + timedelta(minutes=bed_min)
+        if new >= first.wake_time - timedelta(minutes=10):
+            raise LogError("That would leave no sleep before you first woke up.")
+        ctx.update(first, bedtime=new)
+    if wake_min:
+        last = stretches[-1]
+        new = last.wake_time + timedelta(minutes=wake_min)
+        if new <= last.bedtime + timedelta(minutes=10):
+            raise LogError("That would leave no sleep after you last went back to bed.")
+        if new - stretches[0].bedtime > MAX_NIGHT:
+            raise LogError("A night can't be longer than 16 hours.")
+        ctx.update(last, wake_time=new)
+
+
+def _apply_night(intent: NightLog, ctx: _Ctx):
+    day = _night_day(intent, ctx)
+    if intent.bedtime or intent.wake_time or intent.breaks:
+        _replace_night(intent, day, ctx)
+    if intent.add_break:
+        _add_break(intent, day, ctx)
+    if intent.shift_bed or intent.shift_wake:
+        _shift(day, ctx, int(intent.shift_bed), int(intent.shift_wake))
+
+    details = {}
+    if intent.wakeups is not UNSET:
+        details["wakeups"] = _minutes(intent.wakeups, "wake-ups", 0, 30)
+    if intent.awake_min is not UNSET:
+        details["awake_min"] = _minutes(intent.awake_min, "time awake", 0, 720)
+    if intent.latency_min is not UNSET:
+        details["latency_min"] = _minutes(intent.latency_min or 0, "time to fall asleep", 0, 360)
+    if intent.rested is not UNSET:
+        details["rested"] = _minutes(intent.rested, "rested", 1, 5)
+    row = SleepNight.objects.filter(day=day).first()
+    reasons = None
+    if intent.reasons is not UNSET:
+        reasons = list(intent.reasons or ())
+    if intent.add_reason:
+        reasons = [*(reasons if reasons is not None else (row.reason_list if row else [])), intent.add_reason]
+    if reasons is not None:
+        unknown = [r for r in reasons if r not in SleepNight.REASONS]
+        if unknown:
+            raise LogError(f"Unknown reason “{unknown[0]}”. Use: {', '.join(SleepNight.REASONS)}.")
+        details["reasons"] = ",".join(dict.fromkeys(reasons))
+    if details.get("wakeups") == 0:  # slept through: nothing awake to report
+        details.setdefault("awake_min", 0)
+    if details:
+        if row:
+            ctx.update(row, **details)
+        else:
+            row = ctx.create(SleepNight, day=day, **details)
+
+    stretches = _stretches(day)
+    if stretches and row:
+        asleep = sum((x.wake_time - x.bedtime).total_seconds() // 60 for x in stretches)
+        gaps = sum((b.bedtime - a.wake_time).total_seconds() // 60 for a, b in pairwise(stretches))
+        if asleep - row.latency_min - max(0, (row.awake_min or 0) - gaps) <= 0:
+            raise LogError("That's more time awake than the night was long.")
 
 
 def _apply_workout(intent: WorkoutLog, ctx: _Ctx):
@@ -388,6 +566,7 @@ _HANDLERS = {
     TrackerLog: _apply_tracker,
     ExpenseLog: _apply_expense,
     SleepLog: _apply_sleep,
+    NightLog: _apply_night,
     WorkoutLog: _apply_workout,
     DayNoteLog: _apply_note,
     DayTagLog: _apply_tags,

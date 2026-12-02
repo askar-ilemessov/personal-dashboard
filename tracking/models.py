@@ -326,6 +326,35 @@ class SleepSession(LoggedRow):
         return None
 
 
+class SleepNight(LoggedRow):
+    """What a night's stretches can't say, by wake day (like SleepSession).
+
+    `wakeups` and `awake_min` are what you reported for the whole night,
+    breaks between stretches included; None means not answered (never 0).
+    `latency_min` is lying awake before falling asleep. Asleep time is the
+    stretches minus latency minus any reported awake time the breaks don't
+    already cover (`metrics.night_summary`)."""
+
+    REASONS = {"bathroom": "Bathroom", "kid": "Kid", "noise": "Noise", "restless": "Couldn't sleep",
+               "pain": "Pain", "other": "Other"}
+
+    wakeups = models.PositiveSmallIntegerField(null=True, blank=True)
+    awake_min = models.PositiveSmallIntegerField(null=True, blank=True)
+    latency_min = models.PositiveSmallIntegerField(default=0)
+    reasons = models.CharField(max_length=80, blank=True, help_text="Comma-separated keys of REASONS")
+    rested = models.PositiveSmallIntegerField(null=True, blank=True, help_text="1-5")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "day"], name="one_sleep_night_per_day")]
+
+    def __str__(self):
+        return f"{self.day} night details"
+
+    @property
+    def reason_list(self) -> list[str]:
+        return [r for r in self.reasons.split(",") if r]
+
+
 class Workout(TimedRow):
     class Type(models.TextChoices):
         PUSH = "push", "Push"

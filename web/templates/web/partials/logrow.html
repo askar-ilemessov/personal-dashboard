@@ -15,10 +15,12 @@
         <button class="pill-btn yes" name="now" value="wake">I'm up</button>
       {% elif r.logged %}
         <span class="logrow-value">{{ r.display }}</span><span class="logrow-sub">{{ r.times }}{% if r.breaks %} · woke {% if r.breaks == 1 %}once{% else %}{{ r.breaks }} times{% endif %}{% endif %}</span>
+        <a class="logrow-link" href="{{ r.night_url }}">Night ›</a>
         {% if r.today %}<button class="pill-btn quiet" name="now" value="bed" type="submit">Going to bed</button>{% endif %}
       {% else %}
         <label class="visually-hidden" for="sleep-{{ r.day|default:'today' }}">Sleep times</label>
-        <input class="pill-input wide" id="sleep-{{ r.day|default:'today' }}" name="range" placeholder="23:30-7:10" title="A night with a break: 22:00-1:00, 1:30-6:40" autocomplete="off" inputmode="numeric">
+        <input class="pill-input wide" id="sleep-{{ r.day|default:'today' }}" name="range" placeholder="23:30-7:10" title="Like 23:30-7:10, 11pm till 7, or 7h30. Woke up? 23-7, woke twice ~30m" autocomplete="off">
+        <a class="logrow-link" href="{{ r.night_url }}">Set times ›</a>
         {% if not r.day %}<button class="pill-btn quiet" name="now" value="bed" type="submit" formnovalidate>Going to bed</button>{% endif %}
       {% endif %}
     {% else %}

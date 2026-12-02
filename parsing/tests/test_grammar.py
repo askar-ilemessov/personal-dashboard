@@ -250,7 +250,7 @@ def test_a_stretch_ending_before_midnight_belongs_to_the_wake_day():
 def test_each_stretch_needs_both_times():
     r = parse("slept 22-1, 1:30", now=NOW)
     assert not r.ok and "both times" in r.errors[0]
-    assert not parse("1:30-6:40", now=NOW).ok  # a bare range only continues a sleep
+    assert parse("1:30-6:40", now=NOW).ok  # a bare range is a night ("10pm till 6")
 
 
 def test_nothing_spent():
