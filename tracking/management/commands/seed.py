@@ -16,7 +16,15 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from tracking import days, defaults, logbook
-from tracking.logbook import DayNoteLog, DayTagLog, ExpenseLog, SleepLog, TrackerLog, WorkoutLog
+from tracking.logbook import (
+    DayNoteLog,
+    DayTagLog,
+    ExpenseLog,
+    NightLog,
+    SleepLog,
+    TrackerLog,
+    WorkoutLog,
+)
 from tracking.models import (
     AppSettings,
     DayNote,
@@ -27,6 +35,7 @@ from tracking.models import (
     ExpenseCategory,
     Operation,
     RecurringExpense,
+    SleepNight,
     SleepSession,
     Tag,
     Workout,
@@ -74,7 +83,7 @@ class Command(BaseCommand):
         if opts["reset"]:
             if not django_settings.DEBUG and not opts["force"]:
                 raise CommandError("Refusing to --reset with DEBUG off. Pass --force if you mean it.")
-            for model in (Entry, Expense, SleepSession, Workout, DayNote, DayTag, Tag, Operation,
+            for model in (Entry, Expense, SleepSession, SleepNight, Workout, DayNote, DayTag, Tag, Operation,
                           RecurringExpense, ExchangeRate):
                 model.objects.all().delete()
         elif Entry.objects.exists() or Expense.objects.exists():
@@ -178,6 +187,15 @@ class Command(BaseCommand):
         sleep_h = wake + 24 - prev["bed"]
         if rng.random() > 0.04:
             add(SleepLog(bedtime=self._at(day - timedelta(days=1), prev["bed"]), wake_time=self._at(day, wake)))
+            # Wake-ups and how rested, from their own generator so the rest of the data stays as it was.
+            nrng = random.Random(day.toordinal())
+            if nrng.random() < 0.8:
+                woke = nrng.choice([0, 0, 0, 1, 1, 2]) + (1 if prev["drinks"] >= 2 else 0)
+                awake = sum(nrng.choice([5, 10, 15, 20, 30]) for _ in range(woke))
+                reasons = (nrng.choice(["bathroom", "kid", "noise", "restless"]),) if woke and nrng.random() < 0.5 else ()
+                rested = max(1, min(5, round(3 + (sleep_h - 7.3) - woke * 0.5 + nrng.gauss(0, 0.6))))
+                add(NightLog(day=day, wakeups=woke, awake_min=awake, reasons=reasons,
+                             rested=rested if nrng.random() < 0.6 else None))
 
         # Exercise
         workout = WORKOUT_PLAN.get(day.weekday())

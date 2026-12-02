@@ -167,6 +167,12 @@ def _sleep_row(d: date, today: date, s: AppSettings, day_param: str) -> dict:
         row["display"] = fmt.minutes(total) if total is not None else "Woke up"
         row["times"] = fmt.sleep_times(stretches, s.tz)
         row["breaks"] = len(stretches) - 1
+        n = metrics.night_summary(d)
+        if n and n.wakeups is not None:
+            row["breaks"] = n.wakeups
+        if n and n.about:
+            row["display"] = "~" + row["display"]
+    row["night_url"] = reverse("web:night", args=[d.isoformat()])
     if d == today:  # "Going to bed" / "I'm up" work any number of times a night
         open_night = (SleepSession.objects.filter(wake_time__isnull=True, bedtime__isnull=False)
                       .order_by("-bedtime").first())

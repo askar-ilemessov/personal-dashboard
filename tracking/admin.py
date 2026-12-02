@@ -68,6 +68,12 @@ class SleepSessionAdmin(admin.ModelAdmin):
     date_hierarchy = "day"
 
 
+@admin.register(models.SleepNight)
+class SleepNightAdmin(admin.ModelAdmin):
+    list_display = ["day", "wakeups", "awake_min", "latency_min", "reasons", "rested", "source"]
+    date_hierarchy = "day"
+
+
 @admin.register(models.Workout)
 class WorkoutAdmin(admin.ModelAdmin):
     list_display = ["day", "type", "duration_min", "notes", "source"]

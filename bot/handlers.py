@@ -32,12 +32,12 @@ log = logging.getLogger(__name__)
 ALIASES = {"drink": "alcohol", "drinks": "alcohol", "bed": "slept", "wake": "woke"}
 # Commands that open a menu screen when sent without arguments.
 SCREENS = {"start": "home", "menu": "home", "today": "home", "log": "home", "habits": "habits",
-           "sleep": "sleep", "spend": "spend", "spent": "spend", "gym": "gym", "workout": "gym",
+           "sleep": "sleep", "night": "nt.t", "spend": "spend", "spent": "spend", "gym": "gym", "workout": "gym",
            "week": "week", "help": "help", "check": "ci", "rate": "rate", "more": "other", "daily": "daily"}
 COMMANDS = [
     ("menu", "Dashboard"), ("check", "Log today, one question at a time"), ("daily", "Choose what you log daily"),
     ("habits", "Check off habits"),
-    ("sleep", "Bedtime and wake-up"), ("spend", "Log spending"), ("gym", "Log a workout"),
+    ("sleep", "Going to bed, awake in the night, up"), ("spend", "Log spending"), ("gym", "Log a workout"),
     ("week", "Last 7 days"), ("review", "This week's review"), ("ask", "Ask about your data"),
     ("undo", "Undo the last entry"), ("help", "What I understand"),
 ]

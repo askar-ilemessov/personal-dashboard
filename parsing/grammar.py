@@ -8,6 +8,9 @@ command palette, bot commands and (phase 4) as the fast path before the LLM.
     gym legs 60                 cardio 35m easy run     screen 3h20
     woke 7:10                   slept 23:30             slept 23:30-7:10
     slept 22:00-1:00, 1:30-6:40 (a night with a break: each stretch is a sleep session)
+    slept 7h30 (ends at your usual wake-up)   went to bed at 11 woke up at 7   slept 2330-0710
+    woke twice ~30m             up at 3 for 40m         slept through
+    took 30m to fall asleep     woken by kid            rested 4
     mood 4, energy 3            read                    skip meditate
     #sick #travel               note: long day          yesterday coffee 3
     nothing spent
@@ -19,17 +22,18 @@ from datetime import date, datetime, time, timedelta
 
 from django.utils import timezone
 
-from tracking import days
+from tracking import days, metrics
 from tracking.logbook import (
     DayNoteLog,
     DayTagLog,
     ExpenseLog,
+    NightLog,
     NoSpendLog,
     SleepLog,
     TrackerLog,
     WorkoutLog,
 )
-from tracking.models import AppSettings, ExchangeRate, ExpenseCategory, Tracker, Workout
+from tracking.models import AppSettings, ExchangeRate, ExpenseCategory, SleepNight, Tracker, Workout
 
 
 @dataclass
@@ -104,6 +108,19 @@ _BED_WORDS = {"slept", "sleep", "bed", "bedtime", "asleep"}
 _ZERO_WORDS = {"no", "skip", "skipped", "zero", "none"}
 _NO_SPEND = {"nothing spent", "spent nothing", "no spend", "no spending", "no-spend day", "no spend day"}
 _DONE_WORDS = {"done", "yes", "did", "✓"}
+_SLEPT_THROUGH = re.compile(r"^(?:slept through(?: the night)?|no wake-?ups?|didn'?t wake(?: up)?(?: in the night)?)$")
+_LATENCY = re.compile(r"^(?:took (?P<a>.+?) to (?:fall asleep|get to sleep|sleep)|fell asleep after (?P<b>.+))$")
+_REASON = re.compile(r"^(?:woken|woke) (?:up )?(?:by|because(?: of)?|from)\s+(?P<why>.+)$")
+_REASON_WORDS = {
+    "bathroom": "bathroom", "toilet": "bathroom", "pee": "bathroom", "loo": "bathroom",
+    "kid": "kid", "kids": "kid", "baby": "kid", "child": "kid", "children": "kid", "toddler": "kid",
+    "noise": "noise", "noisy": "noise", "neighbours": "noise", "neighbors": "noise",
+    "restless": "restless", "couldn't sleep": "restless", "couldnt sleep": "restless", "thoughts": "restless",
+    "anxiety": "restless", "stress": "restless", "pain": "pain", "other": "other",
+    **{label.lower(): key for key, label in SleepNight.REASONS.items()},
+}
+_COUNT_WORDS = {"once": 1, "twice": 2, "thrice": 3}
+_ROUGHLY = {"~", "about", "around", "roughly", "for", "total", "in", "all", "maybe", "approx", "~about"}
 _FILLER = {"on", "for", "at", "in", "of"}
 
 
@@ -184,8 +201,11 @@ class _Parser:
 
     def _clause(self, t: list[str]) -> list:
         head = t[0].lower().rstrip(":")
-        if " ".join(t).lower() in _NO_SPEND:
+        joined = " ".join(t).lower()
+        if joined in _NO_SPEND:
             return [NoSpendLog(**self._when())]
+        if night := self._night_phrase(joined):
+            return [night]
         if all(x.startswith("#") and len(x) > 1 for x in t):
             return [DayTagLog(tags=[x[1:] for x in t], **self._when())]
         if head in ("tag", "tags") and len(t) > 1:
@@ -196,10 +216,21 @@ class _Parser:
             return [self._expense(t[1:])]
         if head in _WORKOUT_WORDS or head in Workout.Type.values:
             return [self._workout(t)]
+        if head == "went" and len(t) > 2 and t[1].lower() == "to" and t[2].lower() in ("bed", "sleep"):
+            return self._sleep_clause(t[3:])
+        if head == "got" and len(t) > 1 and t[1].lower() == "up":
+            return [self._wake(t[2:])]
+        if head == "up" and "for" in (x.lower() for x in t):
+            return [self._wake(t[1:])]
         if head in _WAKE_WORDS:
             return [self._wake(t[1:])]
         if head in _BED_WORDS:
-            return [self._sleep(t[1:])]
+            return self._sleep_clause(t[1:])
+        if head == "rested" and len(t) == 2 and "rested" not in self.trackers:
+            n = _count(t[1])
+            if n is None or not n.isdigit() or not 1 <= int(n) <= 5:
+                raise _Unparsed("Rested is 1 to 5, e.g. “rested 4”.")
+            return [NightLog(rested=int(n), **self._when())]
         if head in _ZERO_WORDS and len(t) > 1:
             tracker, rest = self._match(self.trackers, t[1:])
             if tracker and not rest:
@@ -210,6 +241,8 @@ class _Parser:
         if tracker:
             return [self._tracker(tracker, rest)]
 
+        if re.match(r"^\d{1,2}(?:[:.h]?\d{2})?\s*(?:am|pm)?\s*(?:-|–|→|to\b|till?\b|until\b)", joined):
+            return self._sleep_clause(t)  # "10pm till 1am": a night, no "slept" needed
         if _amount(t[0]) and len(t) > 1:
             # "2 coffees" is a count; "12.5 food" is money.
             tracker, rest = self._match(self.trackers, t[1:])
@@ -280,13 +313,83 @@ class _Parser:
     # -- sleep --
 
     def _clock(self, tokens: list[str]) -> tuple[time | None, list[str]]:
-        tokens = [x for x in tokens if x.lower() not in ("at", "up", "to", "until", "from")]
+        tokens = [x for x in tokens if x.lower() not in ("at", "up", "to", "until", "till", "til", "from", "around")]
+        if tokens and (m := re.fullmatch(r"([01]\d|2[0-3])([0-5]\d)", tokens[0])):  # "2330"
+            return time(int(m[1]), int(m[2])), tokens[1:]
         for k in (2, 1):  # "7 am"
             if len(tokens) >= k and (c := parse_clock("".join(tokens[:k]))):
                 return c, tokens[k:]
         return None, tokens
 
-    def _wake(self, rest: list[str]) -> SleepLog:
+    # -- the details of a night --
+
+    def _night_phrase(self, text: str):
+        """Whole-clause phrases about last night, or None."""
+        if m := re.fullmatch(r"(bedtime|bed|up|wake-?up|woke|wake) ([+-]\d{1,3}) ?m(?:in)?", text):
+            shift = int(m[2])  # "bedtime -15m": the bot's nudge buttons
+            return NightLog(**({"shift_bed": shift} if m[1].startswith("bed") else {"shift_wake": shift}), **self._when())
+        if re.fullmatch(r"(?:don'?t|do not) remember (?:waking(?: up)?|wake-?ups?)|wake-?ups? unknown", text):
+            return NightLog(wakeups=None, awake_min=None, **self._when())
+        if _SLEPT_THROUGH.match(text):
+            return NightLog(wakeups=0, **self._when())
+        if m := _LATENCY.match(text):
+            minutes = _rough_minutes((m["a"] or m["b"]).split())
+            if minutes is None:
+                raise _Unparsed(f"Couldn't read “{m['a'] or m['b']}” as a length. Try “took 30m to fall asleep”.")
+            return NightLog(latency_min=minutes, **self._when())
+        if m := _REASON.match(text):
+            why = m["why"].removeprefix("the ").removeprefix("a ").strip()
+            reason = _REASON_WORDS.get(why) or _REASON_WORDS.get(why.split()[0])
+            if reason is None:
+                raise _Unparsed(f"Couldn't tell what “{why}” is. Try one of: {', '.join(SleepNight.REASONS)}.")
+            return NightLog(add_reason=reason, **self._when())
+        return None
+
+    def _wakeups(self, rest: list[str]) -> NightLog | None:
+        """"twice ~30m", "2x 30m", "3 times for about an hour" -> wake-ups and time awake."""
+        words = [x.lower() for x in rest]
+        if words and words[0] == "up":
+            words = words[1:]
+        count = None
+        if words and words[0] in _COUNT_WORDS:
+            count, words = _COUNT_WORDS[words[0]], words[1:]
+        elif words and (m := re.fullmatch(r"(\d{1,2})(x|\+)", words[0])):
+            count, words = int(m[1]), words[1:]
+        elif len(words) >= 2 and words[0].isdigit() and words[1] in ("times", "time", "x"):
+            count, words = int(words[0]), words[2:]
+        if count is None:
+            return None
+        while words and words[0] in ("in", "the", "night", "during"):
+            words = words[1:]
+        awake = None
+        if words:
+            awake = _rough_minutes(words)
+            if awake is None:
+                raise _Unparsed(f"Couldn't read “{' '.join(words)}” as time awake. Try “woke twice ~30m”.")
+        return NightLog(wakeups=count, awake_min=awake, **self._when())
+
+    def _break(self, rest: list[str]) -> NightLog | None:
+        """"at 3 for 40m" or "3-3:40": a wake-up with a time."""
+        words = [x.lower() for x in rest if x.lower() not in ("up",)]
+        if "for" in words:
+            i = words.index("for")
+            clock, extra = self._clock(words[:i])
+            minutes = _rough_minutes(words[i + 1:])
+            if clock is None or extra or minutes is None:
+                raise _Unparsed(f"Couldn't read “{' '.join(rest)}”. Try “up at 3 for 40m”.")
+            return NightLog(add_break=(clock, minutes), **self._when())
+        parts = re.split(r"\s*(?:-|–|→|\bto\b|\btill?\b|\buntil\b)\s*", " ".join(words), maxsplit=1)
+        if len(parts) == 2:
+            a, extra_a = self._clock(parts[0].split())
+            b, extra_b = self._clock(parts[1].split())
+            if a and b and not extra_a and not extra_b:
+                minutes = ((b.hour * 60 + b.minute) - (a.hour * 60 + a.minute)) % (24 * 60)
+                return NightLog(add_break=(a, minutes), **self._when())
+        return None
+
+    def _wake(self, rest: list[str]):
+        if (night := self._wakeups(rest)) or (night := self._break(rest)):
+            return night
         clock, extra = self._clock(rest)
         if extra:
             raise _Unparsed(f"Couldn't read “{' '.join(rest)}” as a time. Try “woke 7:10”.")
@@ -294,9 +397,20 @@ class _Parser:
             raise _Unparsed("Add a time when backfilling, e.g. “yesterday woke 7:10”.")
         return sleep_intent(None, clock or "now", self.day, self.now, self.settings)
 
+    def _sleep_clause(self, rest: list[str]) -> list:
+        """"slept 23-7 through" is a night and "slept through"."""
+        words = [x for x in rest if x.lower() not in ("the", "night")] if rest and rest[-1].lower() == "night" else rest
+        if words and words[-1].lower() == "through":
+            return [self._sleep(words[:-1]), NightLog(wakeups=0, **self._when())]
+        return [self._sleep(rest)]
+
     def _sleep(self, rest: list[str], stretch: bool = False) -> SleepLog:
-        joined = " ".join(rest).lower()
-        parts = re.split(r"\s*(?:-|–|→|\bto\b|\buntil\b|\bwoke(?: up)?(?: at)?\b)\s*", joined, maxsplit=1)
+        joined = " ".join(rest).lower().replace(",", " ")
+        hours = not stretch and re.search(r"\d\s*h|hours?|hrs?", joined) and parse_duration(joined)
+        if hours and hours <= 16 * 60:  # "slept 7h30": the hours, ending at your usual wake-up
+            return hours_intent(hours, self.day, self.now, self.settings)
+        parts = re.split(r"\s*(?:-|–|→|\bto\b|\btill?\b|\buntil\b|\b(?:and )?(?:woke|got)(?: up)?(?: at)?\b)\s*",
+                         joined, maxsplit=1)
         bed, extra = self._clock(parts[0].split())
         if extra or (rest and bed is None):
             raise _Unparsed(f"Couldn't read “{' '.join(rest)}”. Try “slept 23:30” or “slept 23:30-7:10”.")
@@ -310,6 +424,39 @@ class _Parser:
         if bed is None and self.day:
             raise _Unparsed("Add a time when backfilling, e.g. “yesterday slept 23:30”.")
         return sleep_intent(bed or "now", wake, self.day, self.now, self.settings)
+
+
+def _rough_minutes(words: list[str]) -> int | None:
+    """"~30m", "about an hour", "half an hour", "40 min" -> minutes."""
+    words = [w.lstrip("~") for w in words if w.lstrip("~") and w not in _ROUGHLY]
+    text = " ".join(words)
+    if text in ("an hour", "a hour", "hour", "1 hour"):
+        return 60
+    if text in ("half an hour", "half hour"):
+        return 30
+    if text in ("a few minutes", "few minutes", "a few min", "a bit", "a while"):
+        return None
+    if re.fullmatch(r"\d+", text):  # a bare number is minutes
+        return int(text)
+    return parse_duration(text)
+
+
+def hours_intent(minutes: int, day: date | None, now: datetime, settings: AppSettings) -> SleepLog:
+    """Only the length of a night: it ends at your usual wake-up time (07:00
+    until three nights are logged), or now if that hasn't come yet today."""
+    tz = settings.tz
+    now = now.astimezone(tz)
+    usual = metrics.usual_night()
+    wake = parse_clock(usual[1]) if usual else time(7, 0)
+    if day:
+        wake_at = datetime.combine(day, wake, tzinfo=tz)
+    else:
+        wake_at = datetime.combine(now.date(), wake, tzinfo=tz)
+        wake_at = min(wake_at, now)
+    return SleepLog(bedtime=wake_at - timedelta(minutes=minutes), wake_time=wake_at)
+
+
+LONGEST_NIGHT = timedelta(hours=14)
 
 
 def sleep_intent(bed, wake, day: date | None, now: datetime, settings: AppSettings) -> SleepLog:
@@ -344,6 +491,8 @@ def sleep_intent(bed, wake, day: date | None, now: datetime, settings: AppSettin
         bed_at = datetime.combine(wake_at.date(), bed, tzinfo=tz)
         if bed_at >= wake_at:
             bed_at -= timedelta(days=1)
+        if wake_at - bed_at > LONGEST_NIGHT and bed.hour < 12:
+            bed_at += timedelta(hours=12)  # "slept 11-7" means 23:00, not 11:00 the morning before
         return SleepLog(bedtime=bed_at, wake_time=wake_at)
     if wake:
         return SleepLog(wake_time=moment(wake))

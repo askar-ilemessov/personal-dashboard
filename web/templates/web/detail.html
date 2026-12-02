@@ -29,6 +29,22 @@
   {% endif %}
 </section>
 
+{% if nights %}
+<section class="panel" aria-labelledby="nights-title">
+  <div class="panel-head"><h2 id="nights-title">Nights</h2><span class="hint">Tap a night to add wake-ups or change it.</span></div>
+  <div class="nights">
+    {% for n in nights %}
+    <a class="nights-row" href="{{ n.url }}">
+      <span class="d">{{ n.day|date:"D j" }}</span>
+      <span class="nightbar" aria-hidden="true">{% if n.bar %}<span class="inbed" style="left:{{ n.bar.left }}%;width:{{ n.bar.width }}%"></span>{% if n.bar.latency %}<span class="lat" style="left:{{ n.bar.latency.left }}%;width:{{ n.bar.latency.width }}%"></span>{% endif %}{% for g in n.bar.gaps %}<span class="gap" style="left:{{ g.left }}%;width:{{ g.width }}%"></span>{% endfor %}{% for g in n.bar.vague %}<span class="gap vague" style="left:{{ g.left }}%;width:{{ g.width }}%"></span>{% endfor %}{% else %}<span class="unlogged"></span>{% endif %}</span>
+      <span class="t">{% if n.asleep %}{% if n.about %}~{% endif %}{{ n.asleep }}{% if n.wakeups %} · {{ n.wakeups }}×{% endif %}{% else %}<span class="muted">Add</span>{% endif %}</span>
+    </a>
+    {% endfor %}
+  </div>
+  <div class="night-axis nights-axis" aria-hidden="true"><span>20:00</span><span>0:00</span><span>4:00</span><span>8:00</span><span>12:00</span></div>
+</section>
+{% endif %}
+
 <section class="panel">
   <div class="chart"><canvas data-chart="{{ chart|tojson }}" role="img" aria-label="{{ metric.name }} over time. The same data is in the table below."></canvas></div>
 </section>

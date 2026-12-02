@@ -20,6 +20,7 @@ from decimal import Decimal
 from html import escape
 
 from django.db.models import Sum
+from django.utils import timezone
 
 from parsing.describe import describe
 from parsing.grammar import parse, parse_duration
@@ -230,27 +231,7 @@ def _checkin_arg(arg: str) -> tuple[bool, int, bool]:
 
 
 def _usual_sleep() -> tuple[str, str] | None:
-    """Typical first bedtime and last wake-up over the last three weeks (the
-    median, to 5 minutes), once at least three nights are logged."""
-    s = AppSettings.load()
-    today = days.today(s)
-    bed, wake = {}, {}
-    for x in SleepSession.objects.filter(day__gte=today - timedelta(days=21), wake_time__isnull=False,
-                                         bedtime__isnull=False):
-        if x.day not in bed or x.bedtime < bed[x.day]:
-            bed[x.day] = x.bedtime
-        if x.day not in wake or x.wake_time > wake[x.day]:
-            wake[x.day] = x.wake_time
-    if len(bed) < 3:
-        return None
-
-    def median(moments, anchor):
-        offsets = sorted(((m.astimezone(s.tz).hour - anchor) % 24) * 60 + m.astimezone(s.tz).minute for m in moments)
-        mid = offsets[len(offsets) // 2]
-        total = (round(mid / 5) * 5 + anchor * 60) % (24 * 60)
-        return f"{total // 60}:{total % 60:02d}"
-
-    return median(bed.values(), 12), median(wake.values(), 0)
+    return metrics.usual_night()
 
 
 def _presets() -> list[tuple[str, str]]:
@@ -278,12 +259,7 @@ def card(key: str, day, back: str) -> tuple[str, list]:
     rows = []
     if key == "sleep.duration":
         text = f"😴 <b>How did you sleep{' the night before' if yesterday else ' last night'}?</b>"
-        usual = _usual_sleep()
-        if usual:
-            bed, wake = usual
-            rows.append([b for b in [_button(f"🌙 {bed} → {wake} · your usual", "l", back, f"{when}slept {bed}-{wake}")] if b])
-        rows.append([b for b in [_button("✏️ Other times…", "p", f"sleep{tag}")] if b])
-        return text, rows
+        return text, _sleep_time_rows(when, f"nt.{'y' if yesterday else 't'}c")
     if key == "expenses.total":
         return _spend_card(day, back, stay=False)
     tracker = Tracker.objects.get(slug=key.removeprefix("tracker:"))
@@ -463,28 +439,170 @@ def habits(arg=""):
     return f"<b>Habits today · {done} of {total}</b>\n<i>Tap to mark done; tap again for not done.</i>", rows
 
 
-def sleep(arg=""):
-    s = AppSettings.load()
-    day = days.today(s)
-    lines = ["<b>Sleep</b>", ""]
-    open_night = SleepSession.objects.filter(wake_time__isnull=True, bedtime__isnull=False).order_by("-bedtime").first()
-    stretches = metrics.night(day)
-    total = metrics.value("sleep.duration", day)
-    if stretches:
-        times = fmt.sleep_times(stretches, s.tz)
-        lines.append(f"Last night: {times} · <b>{fmt.minutes(total)}</b>" if total is not None else f"Last night: {times}")
-        if len(stretches) > 1:
-            lines.append(f"<i>Woke {'once' if len(stretches) == 2 else f'{len(stretches) - 1} times'} in the night</i>")
+def _times(n: int) -> str:
+    return "once" if n == 1 else "twice" if n == 2 else f"{n} times"
+
+
+def _sleep_time_rows(when: str, back: str) -> list:
+    """Your usual night in one tap, just the hours, or typed times. Answers
+    log with the grammar and then show `back` (a night card)."""
+    rows = []
+    usual = _usual_sleep()
+    if usual:
+        bed, wake = usual
+        rows.append([b for b in [_button(f"🌙 {bed} → {wake} · your usual", "l", back, f"{when}slept {bed}-{wake}")] if b])
+    rows += _rows([_button(f"⏱ {h}", "l", back, f"{when}slept {h}") for h in ("6h", "7h", "8h", "9h")], 4)
+    rows.append([b for b in [_button("✏️ Other times…", "p", f"sleep@{back}")] if b])
+    return rows
+
+
+def _night_lines(n) -> list[str]:
+    """A night in a few lines: asleep, in bed, wake-ups, rested."""
+    tz = AppSettings.load().tz
+    if n is None or not n.stretches:
+        return ["Not logged yet."]
+    asleep = ("about " if n.about else "") + fmt.minutes(n.asleep)
+    lines = [f"😴 <b>{asleep}</b> asleep",
+             f"🌙 {fmt.clock(n.bedtime, tz)} → ☀️ {fmt.clock(n.wake_time, tz)} · {fmt.minutes(n.in_bed)} in bed"]
+    if n.wakeups is None:
+        lines.append("<i>Woke up in the night? Not answered</i>")
+    elif n.wakeups == 0:
+        lines.append("Slept through")
     else:
-        lines.append("Last night: not logged")
+        text = f"Woke {_times(n.wakeups)}"
+        if n.awake:
+            text += f" · {fmt.minutes(n.awake)} awake"
+        if n.breaks:
+            text += " (at " + ", ".join(fmt.clock(a, tz) for a, _ in n.breaks) + ")"
+        if n.reasons:
+            text += " · " + ", ".join(r.lower() for r in n.reasons)
+        lines.append(escape(text))
+    if n.latency:
+        lines.append(f"Took {fmt.minutes(n.latency)} to fall asleep")
+    if n.rested:
+        lines.append(f"Rested {n.rested}/5")
+    return lines
+
+
+def _last_stretch():
+    return SleepSession.objects.filter(wake_time__isnull=False, bedtime__isnull=False).order_by("-wake_time").first()
+
+
+def sleep(arg=""):
+    """Going to bed, awake in the night, back to sleep, up for the day: one
+    big button at a time, so it works half asleep."""
+    s = AppSettings.load()
+    now = timezone.now()
+    day = days.today(s)
+    open_night = (SleepSession.objects.filter(wake_time__isnull=True, bedtime__isnull=False,
+                                              bedtime__gte=now - logbook.OPEN_SESSION_WINDOW)
+                  .order_by("-bedtime").first())
     if open_night:
-        lines.append(f"🌙 In bed since {fmt.clock(open_night.bedtime, s.tz)}")
+        text = (f"🌙 <b>In bed since {fmt.clock(open_night.bedtime, s.tz)}</b>\n\n"
+                "Sleep well. If you wake up in the night, tap 😶 Awake, then 😴 Back to sleep.")
+        return text, [[("😶 Awake", "l:sleep:woke")], [("☀️ I'm up for the day", "l:nt.t:woke")]]
+    last = _last_stretch()
+    if last and now - last.wake_time < logbook.NIGHT_GAP:
+        text = f"😶 <b>Up since {fmt.clock(last.wake_time, s.tz)}</b>\n\nGoing back to sleep, or up for the day?"
+        return text, [[("😴 Back to sleep", "l:sleep:slept")], [("☀️ Up for the day", "v:nt.tu")]]
+
+    n = metrics.night_summary(day)
+    lines = ["<b>Sleep</b>", "", f"<b>Last night</b> · {day:%a} {day:%b} {day.day}", *_night_lines(n)]
     week = [v for v in metrics.series("sleep.duration", day - timedelta(days=6), day).values() if v is not None]
     if week:
-        lines.append(f"7-day average: <b>{fmt.minutes(sum(week) / len(week))}</b> over {len(week)} nights")
-    rows = [[("🌙 Going to bed", "l:sleep:slept"), ("☀️ Woke up", "l:sleep:woke")],
-            [("✏️ Enter times", "p:sleep")]]
+        lines += ["", f"7-day average: <b>{fmt.minutes(sum(week) / len(week))}</b> over {len(week)} nights"]
+    rows = [[("🌙 Going to bed", "l:sleep:slept")]]
+    if n and n.stretches:
+        rows.append([("📝 Last night: wake-ups, rested…", "v:nt.t")])
+    else:
+        rows += _sleep_time_rows("", "nt.t")
     return "\n".join(lines), rows
+
+
+REST_LABELS = {1: "1 😫", 2: "2", 3: "3", 4: "4", 5: "5 🤩"}
+AWAKE_LENGTHS = (("5m", "5m"), ("15m", "15m"), ("30m", "30m"), ("45m", "45m"), ("1h", "1h"), ("1h 30m", "90m"))
+REASON_BUTTONS = (("🚽 Bathroom", "bathroom"), ("👶 Kid", "kid"), ("🔊 Noise", "noise"),
+                  ("🌀 Couldn't sleep", "restless"), ("🤕 Pain", "pain"), ("• Other", "other"))
+
+
+def night(arg=""):
+    """One night's card: what was logged and the questions still open.
+    Screen "nt.<t|y>[c][u][.step]": today's or yesterday's night; c = from the
+    check-in (Next goes back to it); u = just got up (asks whether you fell
+    back asleep); step w = how many wake-ups, w<n> = how long awake, r = why."""
+    head, _, step = arg.partition(".")
+    yesterday = head.startswith("y")
+    chained = "c" in head
+    base = ("y" if yesterday else "t") + ("c" if chained else "")
+    me = f"nt.{base}"
+    day = _today() - timedelta(days=1) if yesterday else _today()
+    when = "yesterday " if yesterday else ""
+    s = AppSettings.load()
+    n = metrics.night_summary(day)
+    title = f"<b>{'The night before yesterday' if yesterday else 'Last night'}</b> · {day:%a} {day:%b} {day.day}"
+    rows = []
+
+    def done(text):
+        if chained:
+            rows.append([("Next ›", f"v:ci.{base[0]}0"), ("Done for now", "v:home")])
+        else:
+            rows.append([("‹ Sleep", "v:sleep"), ("🏠 Home", "v:home")])
+        return text, rows
+
+    if n is None or not n.stretches:
+        rows.extend(_sleep_time_rows(when, me))
+        return done(f"{title}\n\n😴 <b>How did you sleep?</b>")
+    summary = f"{title}\n" + "\n".join(_night_lines(n))
+
+    if step == "w":
+        rows.append([("No, slept through", f"l:{me}:{when}slept through")])
+        rows += _rows([("Once", f"v:{me}.w1"), ("Twice", f"v:{me}.w2"), ("3", f"v:{me}.w3"), ("4+", f"v:{me}.w4")], 4)
+        rows.append([b for b in [_button("Don't remember", "l", me, f"{when}don't remember waking")] if b])
+        return done(f"{summary}\n\n<b>How many times did you wake up?</b>")
+    if step[:1] == "w" and step[1:].isdigit():
+        count = int(step[1:])
+        said = "once" if count == 1 else "twice" if count == 2 else f"{count}x"
+        rows += _rows([_button(label, "l", f"{me}.r", f"{when}woke {said} {length}") for label, length in AWAKE_LENGTHS], 3)
+        rows.append([b for b in [_button("Not sure", "l", f"{me}.r", f"{when}woke {said}")] if b])
+        return done(f"{summary}\n\n<b>Roughly how long were you awake, all together?</b>")
+    if step == "r":
+        rows += _rows([_button(label, "l", me, f"{when}woken by {key}") for label, key in REASON_BUTTONS], 3)
+        rows.append([("Skip ›", f"v:{me}")])
+        return done(f"{summary}\n\n<b>Anything wake you?</b> <i>(optional)</i>")
+
+    questions = []
+    last = n.stretches[-1]
+    now = timezone.now()
+    if "u" in head and timedelta(minutes=30) <= now - last.wake_time <= timedelta(hours=8):
+        # Tapped "Up for the day" long after "Awake": maybe you dropped off again without tapping.
+        local_now = now.astimezone(s.tz)
+        guesses = []
+        for minutes in (20, 45, 75):
+            g = last.wake_time + timedelta(minutes=minutes)
+            g -= timedelta(minutes=g.minute % 5, seconds=g.second, microseconds=g.microsecond)
+            if g < now - timedelta(minutes=15):
+                guesses.append(_button(f"~{fmt.clock(g, s.tz)}", "l", me, f"slept {fmt.clock(g, s.tz)}-{local_now:%H:%M}"))
+        if guesses:
+            questions.append(f"😶 You were up at {fmt.clock(last.wake_time, s.tz)}. <b>Did you fall back asleep?</b>")
+            rows += _rows(guesses, 3)
+            rows.append([(f"No, up since {fmt.clock(last.wake_time, s.tz)}", f"v:{me}")])
+    if not questions and n.wakeups is None:
+        questions.append("<b>Did you wake up in the night?</b>")
+        rows.append([("No, slept through", f"l:{me}:{when}slept through")])
+        rows += _rows([("Once", f"v:{me}.w1"), ("Twice", f"v:{me}.w2"), ("3+", f"v:{me}.w")], 3)
+    if not questions:
+        change = [("✏️ Wake-ups", f"v:{me}.w")]
+        if n.wakeups:
+            change.append(("Why?", f"v:{me}.r"))
+        rows.append(change)
+    rows.append([b for b in (_button(label, "l", me, f"{when}{what} {d}")
+                             for label, what, d in (("🌙 −15", "bedtime", "-15m"), ("🌙 +15", "bedtime", "+15m"),
+                                                    ("☀️ −15", "up", "-15m"), ("☀️ +15", "up", "+15m"))) if b])
+    rows.append([b for b in (_button(f"• {v} •" if n.rested == v else label, "l", me, f"{when}rested {v}")
+                             for v, label in REST_LABELS.items()) if b])
+    text = summary + "\n\n" + ("\n".join(questions) + "\n" if questions else "")
+    text += "<i>Nudge bedtime 🌙 or getting up ☀️ by 15 minutes. How rested do you feel, 1–5?</i>"
+    return done(text)
 
 
 def spend(arg=""):
@@ -585,6 +703,7 @@ This message is your dashboard. Tap to log; it updates in place.
 <b>Or just type</b>, and I'll show what I understood before saving:
 <code>2 coffees, spent 12.5 groceries lunch</code>
 <code>yesterday slept 23:30-7:10</code>
+<code>slept 11-7, woke twice ~30m</code> · <code>rested 4</code>
 <code>legs 60</code> · <code>mood 4</code> · <code>screen 3h20</code>
 
 <b>Commands</b>
@@ -592,6 +711,7 @@ This message is your dashboard. Tap to log; it updates in place.
 /check — log today, one question at a time
 /daily — choose what you log every day
 /habits /sleep /spend /gym /week — jump to a screen
+/night — last night: wake-ups, how rested
 /review — this week's review
 /ask how did I sleep this month?
 /undo — undo the last thing logged here
@@ -600,11 +720,11 @@ Any tracker works as a command too: <code>/coffee 2</code>"""
 
 SCREENS = {"home": home, "rate": rate, "habits": habits, "sleep": sleep, "spend": spend, "gym": gym,
            "ci": checkin, "other": other, "item": item, "daily": daily_list, "week": week, "help": help_,
-           "review": review,
+           "review": review, "nt": night,
            "check": checkin, "more": other}  # older buttons
 # Where Back goes from a screen with an argument / a sub-screen.
 PARENT = {"gym": "gym", "review": "other", "item": "other"}
-NO_NAV = {"ci", "check"}  # check-in cards carry their own "Done for now"
+NO_NAV = {"ci", "check", "nt"}  # check-in and night cards carry their own way out
 
 
 def render(screen: str = "home", flash: Flash | None = None) -> Reply:
@@ -724,7 +844,7 @@ def _parts(key: str) -> tuple[str, str, str]:
 
 
 def _for_yesterday(back: str) -> bool:
-    return back.startswith("ci.y")
+    return back.startswith(("ci.y", "nt.y"))
 
 
 def question(key: str) -> Question | None:
@@ -756,10 +876,12 @@ def _question(key: str) -> Question | None:
             return Question(f"{WORKOUT_ICONS.get(arg, '🏋️')} <b>{label}</b> · how many minutes?", "50", "gym")
     elif kind == "sleep":
         if _for_yesterday(back):
-            return Question("😴 <b>When did you sleep the night before yesterday?</b>\n<i>Bed and wake times. "
-                            "Woke up in the night? 22:00-1:00, 1:30-6:40</i>", "23:30-7:10", "sleep")
-        return Question("😴 <b>When did you sleep?</b>\n<i>Bed and wake times; start with “yesterday” "
-                        "for an earlier night. Woke up in the night? 22:00-1:00, 1:30-6:40</i>", "23:30-7:10", "sleep")
+            return Question("😴 <b>When did you sleep the night before yesterday?</b>\n<i>Bed and wake times, "
+                            "like 23:30-7:10 or 11pm till 7. Woke up? Add it: 23-7, woke twice ~30m</i>",
+                            "23:30-7:10", "nt.y")
+        return Question("😴 <b>When did you sleep?</b>\n<i>Bed and wake times, like 23:30-7:10 or 11pm till 7; "
+                        "start with “yesterday” for an earlier night. Woke up? Add it: 23-7, woke twice ~30m</i>",
+                        "23:30-7:10", "nt.t")
     elif kind == "note":
         return Question("📝 <b>Note for today</b>", "Felt great after the run", "home")
     elif kind == "tag":
@@ -787,7 +909,7 @@ def grammar_for(key: str, answer: str) -> str:
         return f"{arg} {answer}"
     if kind == "sleep":
         first, _, rest = answer.partition(" ")
-        if first.lower() in ("slept", "woke", "bed"):
+        if first.lower() in ("slept", "woke", "bed", "went"):
             return answer
         return f"yesterday slept {rest}" if first.lower() == "yesterday" else f"slept {answer}"
     if kind == "note":

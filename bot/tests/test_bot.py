@@ -3,6 +3,7 @@ session, so no network or token is needed."""
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from unittest import mock
 
 import pytest
 from aiogram import Bot
@@ -289,8 +290,10 @@ async def test_commands_without_arguments_open_their_screen(chat):
 
 async def test_sleep_buttons(chat):
     panel = await menu(chat, "/sleep")
-    assert "🌙 In bed since" in edits(await chat.press("l:sleep:slept", on=panel))[0].text
-    assert "Last night:" in edits(await chat.press("l:sleep:woke", on=panel))[0].text
+    in_bed = edits(await chat.press("l:sleep:slept", on=panel))[0]
+    assert "In bed since" in in_bed.text and buttons(in_bed)[1:3] == ["l:sleep:woke", "l:nt.t:woke"]
+    awake = edits(await chat.press("l:sleep:woke", on=panel))[0]
+    assert "Up since" in awake.text and buttons(awake)[1:3] == ["l:sleep:slept", "v:nt.tu"]
     session = await sync_to_async(SleepSession.objects.get)()
     assert session.bedtime and session.wake_time
 
@@ -370,7 +373,8 @@ async def test_a_wrong_answer_asks_again(chat):
 async def test_check_in_asks_one_thing_at_a_time(chat):
     panel = await menu(chat, "/check")
     assert "How did you sleep last night?" in panel.text  # the daily list starts with sleep
-    assert buttons(panel) == ["p:sleep@ci.t0", "v:ci.t1", "v:home"]  # no usual times yet
+    assert buttons(panel) == ["l:nt.tc:slept 6h", "l:nt.tc:slept 7h", "l:nt.tc:slept 8h", "l:nt.tc:slept 9h",
+                              "p:sleep@nt.tc", "v:ci.t1", "v:home"]  # no usual times yet
     calls = await chat.press("v:ci.t1", on=panel)  # Skip
     edit = edits(calls)[0]
     assert "Read 20 min?" in edit.text and buttons(edit)[:2] == ["l:ci.t1:read", "l:ci.t1:read no"]
@@ -562,5 +566,6 @@ def test_sleep_screen_shows_a_night_with_a_break(db, owner):
 
     logbook.apply([SleepLog(bedtime=at(today - timedelta(days=1), 22), wake_time=at(today, 1), day=today),
                    SleepLog(bedtime=at(today, 1, 30), wake_time=at(today, 6, 40), day=today)], source="telegram")
-    text, _ = screens.sleep()
-    assert "22:00 → 01:00, 01:30 → 06:40 · <b>8h 10m</b>" in text and "Woke once in the night" in text
+    with mock.patch("django.utils.timezone.now", return_value=at(today, 13)):
+        text, _ = screens.sleep()
+    assert "😴 <b>8h 10m</b> asleep\n🌙 22:00 → ☀️ 06:40 · 8h 40m in bed\nWoke once · 30m awake (at 01:00)" in text

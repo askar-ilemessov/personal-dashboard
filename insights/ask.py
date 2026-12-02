@@ -51,7 +51,8 @@ def _metric(key) -> metrics.Metric:
 
 
 def _all_metrics() -> list[metrics.Metric]:
-    extra = ["exercise.sessions", "expenses.discretionary", "sleep.bedtime", "sleep.wake"]
+    extra = ["exercise.sessions", "expenses.discretionary", "sleep.bedtime", "sleep.wake", "sleep.wakeups",
+             "sleep.awake", "sleep.inbed", "sleep.rested"]
     return [*metrics.catalog(), *(metrics.get(k) for k in extra)]
 
 
@@ -193,10 +194,16 @@ def list_entries(args):
         data = [{"day": w.day.isoformat(), "type": w.type, "duration": fmt.minutes(w.duration_min) if w.duration_min else None,
                  "notes": w.notes} for w in rows[:MAX_ROWS]]
     elif kind == "sleep":
-        rows = SleepSession.objects.filter(day__range=(start, end)).order_by("-day", "-id")
-        data = [{"wake_day": s.day.isoformat(), "bedtime": fmt.clock(s.bedtime, tz) if s.bedtime else None,
-                 "woke": fmt.clock(s.wake_time, tz) if s.wake_time else None,
-                 "duration": fmt.minutes(s.duration_min) if s.duration_min is not None else None} for s in rows[:MAX_ROWS]]
+        # One row per night: a night with wake-ups is still one night.
+        rows = SleepSession.objects.filter(day__range=(start, end)).values("day").distinct()
+        nights = sorted((n for n in metrics.nights(start, end).values() if n.stretches), key=lambda n: n.day,
+                        reverse=True)
+        data = [{"wake_day": n.day.isoformat(), "bedtime": fmt.clock(n.bedtime, tz), "got_up": fmt.clock(n.wake_time, tz),
+                 "asleep": fmt.minutes(n.asleep), "in_bed": fmt.minutes(n.in_bed),
+                 "wake_ups": "not answered" if n.wakeups is None else n.wakeups,
+                 "awake_in_the_night": None if n.awake is None else fmt.minutes(n.awake),
+                 "woken_by": ", ".join(n.reasons) or None, "took_to_fall_asleep": fmt.minutes(n.latency),
+                 "rested_1_to_5": n.rested} for n in nights[:MAX_ROWS]]
     elif kind == "notes":
         rows = DayNote.objects.filter(day__range=(start, end)).order_by("-day")
         if search:
