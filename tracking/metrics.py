@@ -9,7 +9,7 @@ Metric keys (also used by Goal.metric):
     sleep.rested        how rested, 1-5
     expenses.total      spend in the default currency
     exercise.minutes    total workout minutes
-    exercise.sessions   number of workouts
+    exercise.sessions   number of workouts, plus workout habits done that day
 
 A value of None means "not logged". Trackers and sleep return None for days
 without rows. Expenses and exercise are event logs where no row genuinely
@@ -224,7 +224,11 @@ def series(metric: str, start: date, end: date) -> Series:
     if metric == "exercise.minutes":
         return _grouped(Workout.objects, Sum("duration_min"), start, end)
     if metric == "exercise.sessions":
-        return _grouped(Workout.objects, Count("id"), start, end)
+        # Workouts, plus habits that count as one (boxing, tennis…) on the days they were done.
+        out = _grouped(Workout.objects, Count("id"), start, end)
+        habits = _grouped(Entry.objects.filter(tracker__workout=True, tracker__kind=Tracker.Kind.HABIT, value__gte=1),
+                          Count("id"), start, end)
+        return {d: out[d] + habits[d] for d in out}
     raise KeyError(f"Unknown metric {metric!r}")
 
 

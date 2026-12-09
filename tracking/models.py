@@ -142,6 +142,10 @@ class Tracker(OwnedModel):
     daily = models.BooleanField(
         default=True, help_text="On the daily list: asked about in check-in and shown as missing when not logged"
     )
+    icon = models.CharField(max_length=8, blank=True, help_text="An emoji shown next to the name")
+    workout = models.BooleanField(
+        default=False, help_text="Habits: a day it is done also counts as a workout session"
+    )
 
     class Meta:
         ordering = ["sort_order", "name"]

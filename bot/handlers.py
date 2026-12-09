@@ -20,6 +20,7 @@ from aiogram.types import (
 )
 from asgiref.sync import sync_to_async
 
+from tracking import habits
 from tracking.models import TelegramLink
 from tracking.owner import acting_as
 
@@ -33,10 +34,11 @@ ALIASES = {"drink": "alcohol", "drinks": "alcohol", "bed": "slept", "wake": "wok
 # Commands that open a menu screen when sent without arguments.
 SCREENS = {"start": "home", "menu": "home", "today": "home", "log": "home", "habits": "habits",
            "sleep": "sleep", "night": "nt.t", "spend": "spend", "spent": "spend", "gym": "gym", "workout": "gym",
-           "week": "week", "help": "help", "check": "ci", "rate": "rate", "more": "other", "daily": "daily"}
+           "week": "week", "help": "help", "check": "ci", "rate": "rate", "more": "other", "daily": "daily",
+           "newhabit": "hbn", "myhabits": "hb"}
 COMMANDS = [
     ("menu", "Dashboard"), ("check", "Log today, one question at a time"), ("daily", "Choose what you log daily"),
-    ("habits", "Check off habits"),
+    ("habits", "Check off habits"), ("newhabit", "Add a habit, e.g. /newhabit boxing"),
     ("sleep", "Going to bed, awake in the night, up"), ("spend", "Log spending"), ("gym", "Log a workout"),
     ("week", "Last 7 days"), ("review", "This week's review"), ("ask", "Ask about your data"),
     ("undo", "Undo the last entry"), ("help", "What I understand"),
@@ -203,6 +205,8 @@ def build_router() -> Router:
         word, args = command.command.lower(), (command.args or "").strip()
         if word in SCREENS and not args:
             reply = await _call(screens.render, SCREENS[word])
+        elif word in ("newhabit", "addhabit"):
+            reply = await _call(screens.add_habit, *(habits.parse_new(f"new habit {args}") or (args, None)))
         else:
             reply = await _call(replies.command, ALIASES.get(word, word), args)
         await _delete(message.bot, message.chat.id, message.message_id)
@@ -217,11 +221,16 @@ def build_router() -> Router:
         ):
             await answer_question(message, link)
             return
+        if new := habits.parse_new(message.text):  # "new habit climbing 2 a week": settings, not a log
+            reply = await _call(screens.add_habit, *new)
+            await _delete(message.bot, message.chat.id, message.message_id)
+            await show_menu(message.bot, message.chat.id, reply)
+            return
         await message.bot.send_chat_action(message.chat.id, "typing")  # Claude may take a second
         reply = await _call(replies.preview, message.text)
         await message.reply(reply.text, reply_markup=_markup(reply))
 
-    @router.callback_query(F.data.regexp(r"^(v|l|u|h|t|q|undo|habit):") | F.data.in_(set(LEGACY)))
+    @router.callback_query(F.data.regexp(r"^(v|l|u|h|t|m|q|undo|habit):") | F.data.in_(set(LEGACY)))
     async def tap(callback: CallbackQuery):
         data = LEGACY.get(callback.data, callback.data)
         kind, _, rest = data.partition(":")
@@ -235,6 +244,8 @@ def build_router() -> Router:
             reply = await _call(screens.undo, screen or "home", int(op))
         elif kind == "t":
             reply = await _call(screens.toggle, rest)
+        elif kind == "m":
+            reply = await _call(screens.manage, rest)
         else:
             reply = await _call(screens.toggle_habit, rest)
         await callback.answer(reply.toast or None)

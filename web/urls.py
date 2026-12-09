@@ -1,6 +1,16 @@
 from django.urls import path
 
-from . import connections, home, night, people, settings_views, setup_views, views, week
+from . import (
+    connections,
+    habit_views,
+    home,
+    night,
+    people,
+    settings_views,
+    setup_views,
+    views,
+    week,
+)
 
 app_name = "web"
 
@@ -15,6 +25,9 @@ urlpatterns = [
     path("day/<str:day>/", week.day, name="day"),
     path("trends/", views.trends, name="trends"),
     path("habits/", views.habits, name="habits"),
+    path("habits/manage/", habit_views.manage, name="habits_manage"),
+    path("habits/manage/new/", habit_views.add, name="habit_add"),
+    path("habits/manage/<int:pk>/<str:action>/", habit_views.change, name="habit_change"),
     path("expenses/", views.expenses, name="expenses"),
     path("sleep/", views.sleep, name="sleep"),
     path("night/<str:day>/", night.night, name="night"),

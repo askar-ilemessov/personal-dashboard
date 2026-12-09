@@ -1,0 +1,24 @@
+{% with t=r.t %}
+<li class="habit-row{% if not t.is_active %} off{% endif %}" x-data="{ sure: false }">
+  <span class="habit-icon" aria-hidden="true">{{ t.icon|default:"✅" }}</span>
+  <span class="habit-what"><b>{{ t.name }}</b>
+    <span class="hint">{% if t.is_active %}{{ r.often }}{% if t.workout %} · workout{% endif %}{% if t.daily %} · daily list{% endif %}{% else %}Paused · history kept{% endif %} · {{ r.days }} day{{ r.days|pluralize }} logged</span></span>
+  <span class="habit-controls">
+    {% if t.is_active %}
+    <form hx-post="{% url 'web:habit_change' t.pk 'often' %}" hx-swap="none" hx-trigger="change">
+      <label class="visually-hidden" for="often-{{ t.pk }}">How often for {{ t.name }}</label>
+      <select id="often-{{ t.pk }}" name="often">{% for n, label in often %}<option value="{{ n }}"{% if n == r.per_week %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+    </form>
+    <button type="button" class="pill-btn quiet{% if t.daily %} on{% endif %}" aria-pressed="{{ t.daily|yesno:'true,false' }}" hx-post="{% url 'web:habit_change' t.pk 'daily' %}" hx-swap="none">Daily list</button>
+    <button type="button" class="pill-btn quiet{% if t.workout %} on{% endif %}" aria-pressed="{{ t.workout|yesno:'true,false' }}" hx-post="{% url 'web:habit_change' t.pk 'workout' %}" hx-swap="none">Workout</button>
+    {% endif %}
+    <button type="button" class="pill-btn" hx-post="{% url 'web:habit_change' t.pk 'pause' %}" hx-swap="none">{% if t.is_active %}Pause{% else %}Resume{% endif %}</button>
+    <button type="button" class="pill-btn danger" @click="sure = true" x-show="!sure">Delete</button>
+  </span>
+  <div class="habit-confirm" x-show="sure" x-cloak>
+    <p>Delete <b>{{ t.name }}</b>{% if r.days %} and its {{ r.days }} logged day{{ r.days|pluralize }}{% endif %}? This can't be undone.{% if t.is_active %} Pause keeps the history.{% endif %}</p>
+    <button type="button" class="pill-btn danger solid" hx-post="{% url 'web:habit_change' t.pk 'delete' %}" hx-vals='{"confirm": "yes"}' hx-swap="none">Delete</button>
+    <button type="button" class="pill-btn" @click="sure = false">Keep</button>
+  </div>
+</li>
+{% endwith %}

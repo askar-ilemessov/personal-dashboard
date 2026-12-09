@@ -1,0 +1,46 @@
+{% extends "web/base.html" %}
+{% block title %}Manage habits{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><p class="sub sub-above"><a href="{% url 'web:habits' %}">Habits</a></p><h1>Manage habits</h1></div>
+</header>
+
+{{ suggestions|json_script:"habit-suggestions" }}
+<section class="panel habit-new" x-data="{ open: {% if active or paused %}false{% else %}true{% endif %}, name: '', icon: '✅', often: 7, workout: false, daily: true,
+    pick(s) { this.name = s.name; this.icon = s.icon; this.often = s.often; this.workout = s.workout; this.daily = s.often === 7 },
+    suggestions: JSON.parse(document.getElementById('habit-suggestions').textContent) }">
+  <div class="habit-new-head">
+    <h2>Your habits</h2>
+    <button type="button" class="btn primary" x-show="!open" @click="open = true; $nextTick(() => $refs.name.focus())">+ New habit</button>
+  </div>
+  <form class="habit-form" x-show="open" x-cloak hx-post="{% url 'web:habit_add' %}" hx-swap="none">
+    <template x-if="suggestions.length">
+      <div><p class="field-label">Pick one or type your own</p>
+        <div class="chips"><template x-for="s in suggestions" :key="s.slug">
+          <button type="button" class="pill-btn quiet" :class="name === s.name && 'on'" :aria-pressed="name === s.name" @click="pick(s)" x-text="s.icon + ' ' + s.name"></button>
+        </template></div></div>
+    </template>
+    <label class="habit-name"><span class="field-label">Name</span>
+      <input type="text" name="name" x-ref="name" x-model="name" maxlength="40" placeholder="e.g. Boxing" autocomplete="off" required></label>
+    <div><p class="field-label">Icon</p><input type="hidden" name="icon" :value="icon">
+      <div class="chips">{% for e in icons %}<button type="button" class="pill-btn quiet icon-chip" :class="icon === '{{ e }}' && 'on'" :aria-pressed="icon === '{{ e }}'" @click="icon = '{{ e }}'" aria-label="Icon {{ e }}">{{ e }}</button>{% endfor %}</div></div>
+    <div><p class="field-label">How often?</p><input type="hidden" name="often" :value="often">
+      <div class="chips">{% for n, label in often %}<button type="button" class="pill-btn quiet" :class="often === {{ n }} && 'on'" :aria-pressed="often === {{ n }}" @click="often = {{ n }}">{{ label }}</button>{% endfor %}</div></div>
+    <input type="hidden" name="workout" :value="workout ? 1 : 0"><input type="hidden" name="daily" :value="daily ? 1 : 0">
+    <button type="button" class="toggle-row" role="switch" :aria-checked="workout" @click="workout = !workout">
+      <span class="toggle" :class="workout && 'on'"></span><span><b>Counts as a workout</b><span class="hint">Days you do it add to your workouts and the gym goal.</span></span></button>
+    <button type="button" class="toggle-row" role="switch" :aria-checked="daily" @click="daily = !daily">
+      <span class="toggle" :class="daily && 'on'"></span><span><b>On my daily list</b><span class="hint">Asked every day and shown as missing. Leave off for things you do a few times a week.</span></span></button>
+    <div class="actions"><button class="btn primary">Add habit</button>{% if active or paused %}<button type="button" class="btn" @click="open = false">Cancel</button>{% endif %}</div>
+  </form>
+
+  <ul class="habit-list">
+    {% for r in active %}{% include "web/partials/habit_row.html" %}{% empty %}<li class="muted">No habits yet. Add your first one above.</li>{% endfor %}
+  </ul>
+  {% if paused %}
+  <h3 class="habit-paused">Paused</h3>
+  <ul class="habit-list">{% for r in paused %}{% include "web/partials/habit_row.html" %}{% endfor %}</ul>
+  {% endif %}
+  <p class="hint">Pause hides a habit from logging and keeps its history. Delete removes it and everything logged for it.</p>
+</section>
+{% endblock %}
