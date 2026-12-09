@@ -85,6 +85,13 @@ def start_invited():
     set_goals({g[0] for g in SUGGESTED_GOALS if g[7]})
 
 
+# Emoji for the starting trackers (Tracker.icon); the bot and Manage habits show them.
+ICONS = {
+    "coffee": "☕", "alcohol": "🍷", "junk": "🍟", "screen": "📱", "mood": "🙂", "energy": "⚡",
+    "read": "📖", "meditate": "🧘", "vitamins": "💊", "stretch": "🤸", "water": "💧", "steps": "👟",
+}
+
+
 def install():
     """For the acting user (see tracking.owner). Idempotent: creates whatever
     is missing, never overwrites edits. New accounts get this automatically."""
@@ -94,7 +101,7 @@ def install():
             slug=slug,
             defaults=dict(
                 name=name, kind=kind, unit=unit, min_value=lo, max_value=hi, aliases=aliases, sort_order=i,
-                daily=slug not in NOT_DAILY,
+                daily=slug not in NOT_DAILY, icon=ICONS.get(slug, ""),
             ),
         )
     for i, (slug, name, aliases, budget) in enumerate(CATEGORIES):

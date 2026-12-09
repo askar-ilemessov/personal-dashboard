@@ -12,6 +12,8 @@ Callback data (Telegram allows 64 bytes):
     h:<slug>              toggle a habit, then show the habits screen
     t:<key>               My daily list: "t:tracker:coffee" puts it on or off, "t:rem.21" sets the reminder
     p:<question>          ask for typed input (see QUESTIONS), e.g. p:spend.groceries
+    m:<change>            My habits: "add.boxing", "f.boxing.2" (".n" right after adding), "d.boxing" daily list,
+                          "w.boxing" workout, "p.boxing" pause/resume, "x.boxing" delete (after the confirm screen)
 """
 
 from dataclasses import dataclass, field
@@ -24,7 +26,8 @@ from django.utils import timezone
 
 from parsing.describe import describe
 from parsing.grammar import parse, parse_duration
-from tracking import days, fmt, logbook, metrics
+from tracking import days, defaults, fmt, logbook, metrics
+from tracking import habits as habit_config
 from tracking.daily import UnknownItem
 from tracking.daily import items as daily_items
 from tracking.daily import toggle as toggle_daily
@@ -43,17 +46,14 @@ from tracking.models import (
 
 SOURCE = "telegram"
 
-ICONS = {
-    "coffee": "☕", "alcohol": "🍷", "junk": "🍟", "screen": "📱", "mood": "🙂", "energy": "⚡",
-    "read": "📖", "meditate": "🧘", "vitamins": "💊", "stretch": "🤸", "water": "💧", "steps": "👟",
-}
+ICONS = defaults.ICONS  # for trackers made before Tracker.icon existed
 KIND_ICONS = {"counter": "🔢", "duration": "⏱", "scale": "🎚", "habit": "🔁"}
 WORKOUT_ICONS = {"push": "💪", "pull": "🧗", "legs": "🦵", "cardio": "🏃", "other": "🤸"}
 WORKOUT_MINUTES = (30, 45, 60, 75, 90)
 
 
 def icon(tracker: Tracker) -> str:
-    return ICONS.get(tracker.slug, KIND_ICONS.get(tracker.kind, "•"))
+    return tracker.icon or ICONS.get(tracker.slug, KIND_ICONS.get(tracker.kind, "•"))
 
 
 @dataclass
@@ -213,7 +213,8 @@ def home(arg=""):
                 if k.startswith("tracker:") and trackers.get(k.removeprefix("tracker:"))
                 and trackers[k.removeprefix("tracker:")].kind == "counter"]
     rows += _rows([_button(f"{icon(t)} {t.name} +1", "l", "home", t.slug) for t in counters], 3)
-    rows.append([("➕ Log something else", "v:other"), ("⚙️ My daily list", "v:daily")])
+    rows.append([("➕ Log something else", "v:other")])
+    rows.append([("⚙️ My daily list", "v:daily"), ("🎯 My habits", "v:hb")])
     rows.append([("📈 Week", "v:week"), ("💬 Ask", "p:ask"), ("❔ Help", "v:help")])
     return "\n".join(lines), rows
 
@@ -434,9 +435,133 @@ def habits(arg=""):
         lines.append(f"{mark} {escape(t.name)}{streak}")
         rows.append([b for b in [_button(f"{mark} {t.name}{streak}", "h", t.slug)] if b])
     if not lines:
-        return "<b>Habits</b>\n\nNo habits yet. Add one in the app under Settings → Trackers.", []
+        return ("<b>Habits</b>\n\nNo habits yet. Add boxing, tennis, climbing or anything else you want to keep up.",
+                [[("➕ New habit", "v:hbn")]])
     done, total = _habit_count(day)
+    rows.append([("🎯 Manage habits", "v:hb")])
     return f"<b>Habits today · {done} of {total}</b>\n<i>Tap to mark done; tap again for not done.</i>", rows
+
+
+# --- My habits: add, change, pause, delete ----------------------------------------------
+
+OFTEN = (1, 2, 3, 4, 5, 6)
+
+
+def _often_rows(slug: str, current: int | None, suffix: str = "") -> list:
+    current = current or 7
+    mark = lambda n, label: f"• {label}" if n == current and not suffix else label
+    every = _button(mark(7, "Every day"), "m", f"f.{slug}.7{suffix}")
+    weekly = [_button(mark(n, f"{n}×"), "m", f"f.{slug}.{n}{suffix}") for n in OFTEN]
+    return [[b for b in [every] if b], [b for b in weekly[:3] if b], [b for b in weekly[3:] if b]]
+
+
+def my_habits(arg=""):
+    """Screen "hb" (the list) and "hb.<slug>[.f|.x]" (one habit; .f asks how
+    often right after adding; .x asks before deleting)."""
+    if arg:
+        slug, _, step = arg.partition(".")
+        return _habit_screen(slug, step)
+    found = habit_config.listed()
+    lines = ["<b>🎯 My habits</b>", "<i>★ on your daily list · 🏋️ counts as a workout</i>", ""]
+    for t in found:
+        if t.is_active:
+            marks = (" ★" if t.daily else "") + (" 🏋️" if t.workout else "")
+            lines.append(f"{icon(t)} {escape(t.name)} · {habit_config.often(t.weekly_target).lower()}{marks}")
+        else:
+            lines.append(f"⏸ <s>{escape(t.name)}</s> · paused")
+    if not found:
+        lines.append("No habits yet.")
+    lines += ["", "Tap one to change it, or add a new one."]
+    rows = _rows([_button(f"{icon(t) if t.is_active else '⏸'} {t.name}", "v", f"hb.{t.slug}") for t in found], 2)
+    rows.append([("➕ New habit", "v:hbn")])
+    return "\n".join(lines), rows
+
+
+def _habit_screen(slug: str, step: str):
+    tracker = Tracker.objects.filter(slug=slug, kind="habit").first()
+    if tracker is None:
+        return my_habits()
+    name = escape(tracker.name)
+    if step == "f":
+        return (f"{icon(tracker)} <b>{name}</b> added.\n\nHow often do you want to do it?\n"
+                + "<i>Every day puts it on your daily list; a few times a week keeps it off, with a weekly target.</i>",
+                _often_rows(tracker.slug, None, ".n"))
+    if step == "x":
+        n = habit_config.logged_days(tracker)
+        history = f" and its {n} logged day{'s' if n != 1 else ''}" if n else ""
+        return (f"🗑 Delete <b>{name}</b>{history}?\n\nThis can't be undone. ⏸ Pause keeps the history.",
+                [[("🗑 Yes, delete", f"m:x.{tracker.slug}"), ("Keep it", f"v:hb.{tracker.slug}")]])
+    n = habit_config.logged_days(tracker)
+    lines = [f"{icon(tracker)} <b>{name}</b>"]
+    if tracker.is_active:
+        lines.append(habit_config.often(tracker.weekly_target) + (" · counts as a workout" if tracker.workout else ""))
+        lines.append("★ On your daily list" if tracker.daily else "Not on your daily list")
+        lines.append(f"{n} day{'s' if n != 1 else ''} logged · log it with /{tracker.slug}")
+        rows = _often_rows(tracker.slug, tracker.weekly_target)
+        rows.append([b for b in [
+            _button("☆ Take off daily list" if tracker.daily else "★ Put on daily list", "m", f"d.{tracker.slug}"),
+            _button("Not a workout" if tracker.workout else "🏋️ Count as workout", "m", f"w.{tracker.slug}")] if b])
+    else:
+        lines.append(f"⏸ Paused · {n} day{'s' if n != 1 else ''} of history kept")
+        rows = []
+    rows.append([b for b in [_button("⏸ Pause" if tracker.is_active else "▶️ Resume", "m", f"p.{tracker.slug}"),
+                             _button("🗑 Delete", "v", f"hb.{tracker.slug}.x")] if b])
+    return "\n".join(lines), rows
+
+
+def new_habit(arg=""):
+    offers = habit_config.suggestions()[:9]
+    rows = _rows([_button(f"{s.icon} {s.name}", "m", f"add.{s.slug}") for s in offers], 3)
+    rows.append([("✏️ Type a name", "p:habit")])
+    return ("<b>➕ New habit</b>\n\nPick one, or type your own name.\n"
+            "<i>You can also send</i> <code>new habit climbing 2 a week</code>"), rows
+
+
+def add_habit(name: str, per_week: int | None = None) -> Reply:
+    """A typed name (or /newhabit, or "new habit …"): add it, then ask how
+    often unless that was said."""
+    try:
+        tracker = habit_config.create(name, per_week=per_week)
+    except habit_config.HabitError as e:
+        return render("hbn", Flash(str(e), mark="⚠️"))
+    if per_week:
+        return render("hb", Flash(habit_config.added_message(tracker) + f" · /{tracker.slug} to log"))
+    return render(f"hb.{tracker.slug}.f")
+
+
+def manage(what: str) -> Reply:
+    """A tap on My habits (callback "m:<what>")."""
+    action, _, rest = what.partition(".")
+    if action == "add":
+        known = habit_config.suggestion(rest)
+        return add_habit(known.name) if known else render("hbn")
+    slug, _, arg = rest.partition(".")
+    try:
+        tracker = habit_config.get(slug)
+        if action == "f":
+            per_week, _, after_add = arg.partition(".")
+            habit_config.set_often(tracker, int(per_week or 0), daily_follows=bool(after_add))
+            if after_add:
+                return render("hb", Flash(habit_config.added_message(tracker) + f" · /{tracker.slug} to log"))
+            message = f"{tracker.name}: {habit_config.often(tracker.weekly_target).lower()}"
+        elif action == "d":
+            on = habit_config.flip(tracker, "daily")
+            message = f"{tracker.name} {'added to' if on else 'removed from'} your daily list"
+        elif action == "w":
+            on = habit_config.flip(tracker, "workout")
+            message = f"{tracker.name} {'counts' if on else 'no longer counts'} as a workout"
+        elif action == "p":
+            on = habit_config.flip(tracker, "is_active")
+            message = f"{tracker.name} is back" if on else f"{tracker.name} paused · history kept"
+        elif action == "x":
+            removed = habit_config.delete(tracker)
+            return render("hb", Flash(f"{tracker.name} deleted with {removed} logged day{'s' if removed != 1 else ''}",
+                                      mark="🗑"))
+        else:
+            return render("hb")
+    except (habit_config.HabitError, ValueError) as e:
+        return render("hb", Flash(str(e) if isinstance(e, habit_config.HabitError) else "Pick 1 to 7.", mark="⚠️"))
+    return render(f"hb.{tracker.slug}", Flash(message))
 
 
 def _times(n: int) -> str:
@@ -715,15 +840,16 @@ This message is your dashboard. Tap to log; it updates in place.
 /review — this week's review
 /ask how did I sleep this month?
 /undo — undo the last thing logged here
+/newhabit boxing — track a new habit (or 🎯 My habits on the menu)
 Any tracker works as a command too: <code>/coffee 2</code>"""
 
 
 SCREENS = {"home": home, "rate": rate, "habits": habits, "sleep": sleep, "spend": spend, "gym": gym,
            "ci": checkin, "other": other, "item": item, "daily": daily_list, "week": week, "help": help_,
-           "review": review, "nt": night,
+           "review": review, "nt": night, "hb": my_habits, "hbn": new_habit,
            "check": checkin, "more": other}  # older buttons
 # Where Back goes from a screen with an argument / a sub-screen.
-PARENT = {"gym": "gym", "review": "other", "item": "other"}
+PARENT = {"gym": "gym", "review": "other", "item": "other", "hb": "hb", "hbn": "hb"}
 NO_NAV = {"ci", "check", "nt"}  # check-in and night cards carry their own way out
 
 
@@ -739,7 +865,7 @@ def render(screen: str = "home", flash: Flash | None = None) -> Reply:
             buttons.append([b for b in [_button("↩ Undo", "u", screen, flash.op)] if b])
     buttons += rows
     if name not in ("home", *NO_NAV):
-        back = PARENT.get(name, "home") if arg or name == "review" else "home"
+        back = PARENT.get(name, "home") if arg or name in ("review", "hbn") else "home"
         nav = [("‹ Back", f"v:{back}")] if back != "home" else []
         buttons.append([*nav, ("🏠 Home", "v:home")])
     return Reply(text, [row for row in buttons if row], toast=f"{flash.mark} {flash.text}"[:190] if flash else "",
@@ -888,6 +1014,9 @@ def _question(key: str) -> Question | None:
         return Question("🏷 <b>Tag today</b>\n<i>One or more words, e.g. sick travel.</i>", "travel", "home")
     elif kind == "ask":
         return Question("💬 <b>Ask about your data</b>", "How did I sleep this month?", "home")
+    elif kind == "habit":
+        return Question("🎯 <b>What's the new habit called?</b>\n<i>Just the name, e.g. boxing. "
+                        "Add how often if you like: climbing 2 a week.</i>", "Boxing", "hb")
     return None
 
 
@@ -945,6 +1074,10 @@ def answer(key: str, text: str) -> tuple[Reply, bool]:
     it was saved (if not, the question stays open)."""
     q = question(key)
     screen = q.screen if q else "home"
+    if _parts(key)[0] == "habit":
+        name, per_week = habit_config.parse_new(f"new habit {text}") or (text, None)
+        reply = add_habit(name, per_week)
+        return reply, not reply.toast.startswith("⚠️")
     problem = _check(key, text)
     if problem:
         return render(screen, Flash(problem, mark="⚠️")), False

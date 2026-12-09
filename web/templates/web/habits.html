@@ -3,7 +3,8 @@
 {% block content %}
 <header class="page-head">
   <div><p class="sub sub-above">Week {{ today.isocalendar.week }} · {{ today|date:"l, F j" }}</p><h1>Habits</h1></div>
-  {% if cards %}<p class="habits-count{% if done_today == cards|length %} all{% endif %}">{{ done_today }} of {{ cards|length }} today</p>{% endif %}
+  <div class="actions">{% if cards %}<p class="habits-count{% if done_today == cards|length %} all{% endif %}">{{ done_today }} of {{ cards|length }} today</p>{% endif %}
+    <a class="btn" href="{% url 'web:habits_manage' %}">Manage habits</a></div>
 </header>
 
 <section class="habit-grid">
@@ -13,7 +14,7 @@
       <form hx-post="{% url 'web:log' %}" hx-swap="none" class="hcard-form">
         <input type="hidden" name="kind" value="tracker"><input type="hidden" name="tracker" value="{{ c.tracker.slug }}">
         <button class="hcard-go" name="value" value="{% if c.done %}0{% else %}1{% endif %}" aria-pressed="{% if c.done %}true{% else %}false{% endif %}">
-          {% if c.done %}{{ c.tracker.name }} · done{% elif c.skipped %}{{ c.tracker.name }} · skipped today{% else %}{{ c.tracker.name }}{% endif %}
+          {% if c.tracker.icon %}{{ c.tracker.icon }} {% endif %}{% if c.done %}{{ c.tracker.name }} · done{% elif c.skipped %}{{ c.tracker.name }} · skipped today{% else %}{{ c.tracker.name }}{% endif %}
         </button>
       </form>
       <a class="hcard-streak" href="{{ c.url }}" title="Longest: {{ c.longest }} day{{ c.longest|pluralize }}">
@@ -46,7 +47,7 @@
     </details>
   </article>
 {% empty %}
-  <section class="panel"><p class="muted">No habits yet. Add one under Settings → Trackers.</p></section>
+  <section class="panel"><p class="muted">No habits yet. <a href="{% url 'web:habits_manage' %}">Add your first one</a>: boxing, tennis, climbing, or anything else.</p></section>
 {% endfor %}
 </section>
 {% endblock %}

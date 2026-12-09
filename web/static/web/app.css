@@ -664,3 +664,37 @@ body.setup { min-height: 100vh; }
 .nights-row .t { text-align: right; font-variant-numeric: tabular-nums; }
 .nights-axis { margin: 4px 6.1rem 0 4.9rem; }
 .logrow-link { font-size: 0.86rem; font-weight: 800; }
+
+/* Manage habits (/habits/manage/) */
+.habit-new-head { display: flex; justify-content: space-between; align-items: center; gap: 0.8rem; flex-wrap: wrap; margin-bottom: 0.6rem; }
+.habit-new-head h2 { margin: 0; }
+.habit-form { display: grid; gap: 1rem; background: var(--surface-sunk); border-radius: var(--radius-tile); padding: 1rem; margin-bottom: 1rem; }
+.habit-form .field-label { margin: 0 0 0.4rem; }
+.habit-form .pill-btn.quiet { background: var(--surface); }
+.habit-form .pill-btn.quiet.on, .habit-row .pill-btn.quiet.on { background: var(--habit); border-color: var(--habit); color: var(--on-colour); }
+.habit-name { display: grid; gap: 0.4rem; max-width: 24rem; }
+.habit-name input { font: inherit; font-size: 16px; min-height: var(--tap-min); border-radius: var(--radius-cell); border: 2px solid var(--line); background: var(--surface); color: var(--ink); padding: 0 0.8rem; }
+.icon-chip { min-width: 44px; padding: 0 0.5rem; font-size: 1.15rem; }
+.toggle-row { display: flex; gap: 0.8rem; align-items: flex-start; text-align: left; font: inherit; color: inherit; background: none; border: 0; padding: 0.2rem 0; cursor: pointer; min-height: var(--tap-min); }
+.toggle-row b { display: block; }
+.toggle-row .hint { display: block; margin: 0.1rem 0 0; }
+.toggle { flex: none; width: 42px; height: 26px; border-radius: var(--radius-pill); background: var(--line-dashed); position: relative; margin-top: 2px; transition: background 0.15s; }
+.toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: left 0.15s; }
+.toggle.on { background: var(--habit); }
+.toggle.on::after { left: 19px; }
+.habit-list { list-style: none; margin: 0; padding: 0; }
+.habit-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 0.9rem; padding: 0.8rem 0; border-top: 1px solid var(--line); }
+.habit-list:first-of-type .habit-row:first-child { border-top: 0; }
+.habit-icon { flex: none; width: 44px; height: 44px; border-radius: var(--radius-cell); background: var(--habit-soft); display: grid; place-items: center; font-size: 1.35rem; }
+.habit-row.off .habit-icon { background: var(--surface-sunk); filter: grayscale(1); }
+.habit-what { flex: 1 1 12rem; min-width: 0; }
+.habit-what b { display: block; }
+.habit-what .hint { margin: 0; }
+.habit-controls { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.habit-controls form { margin: 0; }
+.habit-controls select { font: inherit; font-weight: 700; min-height: 40px; border-radius: var(--radius-pill); border: 0; background: var(--surface-sunk); color: var(--ink); padding: 0 0.8rem; }
+.pill-btn.danger { border-color: var(--danger); color: var(--danger); }
+.pill-btn.danger.solid { background: var(--danger); color: var(--surface); }
+.habit-confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; background: var(--nudge-soft); border-radius: var(--radius-cell); padding: 0.7rem 0.9rem; }
+.habit-confirm p { margin: 0; flex: 1 1 16rem; }
+.habit-paused { font-size: 0.86rem; color: var(--ink-muted); margin: 1rem 0 0; }

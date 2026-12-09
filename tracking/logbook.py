@@ -692,6 +692,26 @@ def remove(row, source: str) -> Operation:
     return _finish(ctx)
 
 
+def _check_parents(model, values):
+    """A row can't come back if what it belonged to was deleted since (a
+    habit deleted with its history)."""
+    for f in model._meta.concrete_fields:
+        pk = values.get(f.attname) if f.is_relation and f.related_model is not Operation else None
+        if pk is not None and not f.related_model._base_manager.filter(pk=pk).exists():
+            raise LogError("That was logged for something you've since deleted, so it can't be put back.")
+
+
+def delete_tracker(tracker: Tracker) -> int:
+    """Delete a tracker and everything logged for it. Not undoable: callers
+    ask first. Returns how many days had something logged."""
+    with transaction.atomic():
+        entries = Entry.objects.filter(tracker=tracker)
+        logged_days = entries.values("day").distinct().count()
+        entries.delete()
+        tracker.delete()
+    return logged_days
+
+
 @transaction.atomic
 def undo(operation: Operation) -> Operation:
     """Reverse an operation: created rows are deleted, edited and deleted
@@ -709,6 +729,7 @@ def undo(operation: Operation) -> Operation:
                 for f in model._meta.concrete_fields
                 if f.attname in change["before"]
             }
+            _check_parents(model, values)
             model(**values).save()
     operation.undone_at = timezone.now()
     operation.save(update_fields=["undone_at"])

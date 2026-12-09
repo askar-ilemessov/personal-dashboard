@@ -21,6 +21,7 @@ from parsing.describe import describe
 from parsing.grammar import parse, parse_duration
 from parsing.models import Draft
 from tracking import days, fmt, logbook, metrics
+from tracking import habits as habit_config
 from tracking.logbook import (
     DayNoteLog,
     DayTagLog,
@@ -572,6 +573,10 @@ def _preview(request, result=None, **context):
 def palette_parse(request):
     """Live preview while typing: grammar only, so no API call per keystroke."""
     text = request.POST.get("text", "").strip()
+    if new := habit_config.parse_new(text):
+        name, per_week = new
+        return _preview(request, lines=[f"Add the habit “{' '.join(name.split()).capitalize()}”"
+                                        + (f" · {habit_config.often(per_week).lower()}" if per_week else "")], text=text)
     if nav := _navigation(text):
         label, url = nav
         if url:
@@ -586,6 +591,12 @@ def palette_parse(request):
 def palette_confirm(request):
     text = request.POST.get("text", "").strip()
     close = {"palette-close": {}}
+    if new := habit_config.parse_new(text):
+        try:
+            tracker = habit_config.create(new[0], per_week=new[1])
+        except habit_config.HabitError as e:
+            return _error(e)
+        return _events(refresh={}, toast={"message": habit_config.added_message(tracker)}, **close)
     if nav := _navigation(text):
         if not nav[1]:
             return _error(f"No page called “{nav[0]}”.")
